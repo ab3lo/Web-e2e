@@ -2,19 +2,26 @@
 // Contains no keys and no crypto.
 import { decode, igHandle, isFrame, waHandle } from './shared.js';
 
+const WA_ROOT = '#main, [data-testid="conversation-panel-wrapper"]';
+
 const PLATFORMS = {
   whatsapp: {
     host: 'web.whatsapp.com',
-    root: '#main',
-    composer: 'footer [contenteditable]:not([contenteditable="false"])',
+    // WhatsApp has been migrating off `#main` to a testid panel. Keep both.
+    root: WA_ROOT,
+    composer: 'footer [contenteditable]:not([contenteditable="false"]), [contenteditable="true"][role="textbox"]',
     send: 'span[data-icon="send"], button[aria-label^="Send"]',
     maxLen: 4000,
     peer() {
-      for (const row of document.querySelectorAll('#main [data-id]')) {
+      // Only the open conversation may decide the recipient; chat-list rows carry
+      // other people's ids and would route the message to the wrong person.
+      const panel = document.querySelector(WA_ROOT);
+      if (!panel) return null;
+      for (const row of panel.querySelectorAll('[data-id]')) {
         const handle = waHandle(row.dataset.id);
         if (handle) return { platform: 'whatsapp', handle, display: handle };
       }
-      const title = document.querySelector('#main header span[dir="auto"]')?.textContent ?? '';
+      const title = panel.querySelector('header span[dir="auto"], header span[title]')?.textContent ?? '';
       const handle = waHandle(title);
       return handle ? { platform: 'whatsapp', handle, display: title.trim() } : null;
     },
@@ -50,10 +57,9 @@ const ERRORS = {
   'bad-invite': 'invalid invitation',
 };
 
+const DEBUG = true;
 const adapter = Object.values(PLATFORMS).find((p) => location.hostname === p.host || location.hostname.endsWith(`.${p.host}`));
 if (adapter) start();
-
-const DEBUG = true;
 
 function start() {
   const ask = (message) => chrome.runtime.sendMessage(message);
@@ -61,29 +67,77 @@ function start() {
   let busy = false;
   let programmatic = false;
   let delivering = false;
+  let captured = null;
 
-  // Proxy for "this script is alive". Remove once the DOM hooks are proven.
-  if (DEBUG) {
-    const pill = document.createElement('div');
-    pill.textContent = 'Web-e2e active';
-    pill.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;'
-      + 'background:#111;color:#4ade80;font:12px system-ui,sans-serif;padding:6px 10px;border-radius:6px';
-    document.body.append(pill);
-    setTimeout(() => pill.remove(), 2500);
-    console.info('[web-e2e] attached', adapter.host);
+  function deepQuery(root, selector) {
+    const hit = root.querySelector(selector);
+    if (hit) return hit;
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) {
+        const found = deepQuery(el.shadowRoot, selector);
+        if (found) return found;
+      }
+    }
+    return null;
   }
 
-  const composer = () => {
+  // The editing host a key event actually came from. `isContentEditable` is also true
+  // for descendants, so climb to the element that owns the attribute.
+  function editableFrom(event) {
+    const path = event.composedPath?.() ?? [];
+    const node = path.find((n) => n instanceof Element
+      && (n.isContentEditable || n.tagName === 'TEXTAREA' || n.tagName === 'INPUT'));
+    return node ? (node.closest('[contenteditable]') ?? node) : null;
+  }
+
+  function composer(event) {
+    const direct = event ? editableFrom(event) : null;
+    if (direct) {
+      captured = direct;
+      return direct;
+    }
+    if (captured?.isConnected) return captured;
+
     const scope = document.querySelector(adapter.root);
-    if (!scope) return null;
-    const known = scope.querySelector(adapter.composer);
+    const known = scope?.querySelector(adapter.composer) ?? document.querySelector(adapter.composer);
     if (known) return known;
-    return [...scope.querySelectorAll('[contenteditable], textarea')]
-      .filter((el) => el.isContentEditable || el.tagName === 'TEXTAREA')
+    if (scope) {
+      const deep = deepQuery(scope, '[contenteditable="true"], textarea');
+      if (deep) return deep;
+    }
+    // Last resort, and only for send-button clicks where the event has no editor.
+    return [...document.querySelectorAll('[contenteditable="true"], textarea')]
       .filter((el) => el.offsetParent !== null)
       .at(-1) ?? null;
-  };
+  }
   const textOf = (el) => (el.isContentEditable ? el.innerText : el.value);
+
+  function peerNow() {
+    try {
+      return adapter.peer();
+    } catch {
+      return null;
+    }
+  }
+
+  // Live probe: proves the script attached and what it can see.
+  if (DEBUG) {
+    const pill = document.createElement('div');
+    pill.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;'
+      + 'background:#111;color:#f87171;font:12px system-ui,sans-serif;padding:6px 10px;border-radius:6px';
+    (document.body ?? document.documentElement).append(pill);
+    const refresh = () => {
+      const el = composer();
+      const peer = peerNow();
+      pill.textContent = el
+        ? (peer ? `W2E ready · ${peer.handle}` : 'W2E no peer')
+        : (document.querySelector(adapter.root) ? 'W2E no composer' : 'W2E no panel');
+      pill.style.color = el && peer ? '#4ade80' : '#f87171';
+    };
+    refresh();
+    setInterval(refresh, 1500);
+    console.info('[web-e2e] attached', adapter.host, 'panel:', Boolean(document.querySelector(adapter.root)));
+  }
 
   function notify(message) {
     let toast = document.getElementById('w2e-toast');
@@ -93,7 +147,7 @@ function start() {
       toast.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;max-width:340px;'
         + 'background:#111;color:#eee;font:13px/1.4 system-ui,sans-serif;padding:10px 14px;'
         + 'border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.45)';
-      document.body.append(toast);
+      (document.body ?? document.documentElement).append(toast);
     }
     toast.textContent = message;
     toast.style.display = 'block';
@@ -159,14 +213,12 @@ function start() {
     }
   }
 
-  async function sendCurrent() {
-    if (busy) return;
-    const el = composer();
-    if (!el) return;
+  async function sendCurrent(el = composer()) {
+    if (busy || !el) return;
     const text = textOf(el).trim();
     if (!text || isFrame(text)) return;
 
-    const peer = adapter.peer();
+    const peer = peerNow();
     if (!peer) {
       notify('Web-e2e: cannot identify this chat');
       return;
@@ -214,7 +266,7 @@ function start() {
     if (!raw.includes('[[w2e:1:') || !isFrame(raw)) return;
 
     parent.dataset.w2e = '1';
-    const peer = adapter.peer();
+    const peer = peerNow();
     if (!peer) return;
 
     const frame = raw.trim();
@@ -265,34 +317,41 @@ function start() {
   if (DEBUG) {
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter') return;
-      const target = event.target instanceof Element ? event.target.closest('[contenteditable], textarea') : null;
+      const target = editableFrom(event) ?? composer(event);
       console.info('[web-e2e] enter', {
-        composer: composer()?.tagName ?? null,
-        peer: adapter.peer(),
-        typed: target ? (target.isContentEditable ? target.innerText : target.value).slice(0, 40) : null,
+        editor: target ? `${target.tagName}${target.getAttribute('contenteditable') ? '[ce]' : ''}` : null,
+        inPanel: Boolean(target && document.querySelector(adapter.root)?.contains(target)),
+        peer: peerNow(),
+        typed: target ? textOf(target).slice(0, 40) : null,
       });
     }, true);
   }
 
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || programmatic) return;
-    const el = composer();
-    if (!el || !el.contains(event.target) || !textOf(el).trim()) return;
+    // Trust the editor the keystroke actually came from; selectors only gate it.
+    const el = editableFrom(event);
+    if (!el || !textOf(el).trim()) return;
+    const panel = document.querySelector(adapter.root);
+    if (!el.matches(adapter.composer) && !panel?.contains(el)) return;
+    captured = el;
     event.preventDefault();
     event.stopImmediatePropagation();
-    void sendCurrent();
+    void sendCurrent(el);
   }, true);
 
   document.addEventListener('click', (event) => {
     if (programmatic) return;
-    const target = event.target instanceof Element ? event.target.closest(adapter.send) : null;
+    const path = event.composedPath?.() ?? [event.target];
+    const target = path.find((node) => node instanceof Element && node.matches?.(adapter.send));
     if (!target) return;
-    const el = composer();
+    const el = composer(event);
     if (!el || !textOf(el).trim()) return;
+    captured = el;
     event.preventDefault();
     event.stopImmediatePropagation();
-    void sendCurrent();
+    void sendCurrent(el);
   }, true);
 
-  if (document.body) scan(document.body);
+  scan(document.documentElement);
 }
