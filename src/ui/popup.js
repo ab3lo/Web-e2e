@@ -11,18 +11,23 @@ async function activeTab() {
 // If this says "not connected", no amount of shortcut pressing will work.
 async function renderConnection() {
   const line = $('#connection');
+  const inject = $('#inject');
+  let tab;
   try {
-    const tab = await activeTab();
+    tab = await activeTab();
     const reply = await chrome.tabs.sendMessage(tab.id, { type: 'ping' });
     if (!reply?.ok) throw new Error('no reply');
     line.dataset.state = 'ok';
     line.textContent = reply.peer
       ? `Connected · ${reply.peer.handle}`
       : 'Connected · open a 1:1 chat';
+    inject.hidden = true;
     if (typeof reply.armed === 'boolean') showArmed(reply.armed);
   } catch {
     line.dataset.state = 'bad';
-    line.textContent = 'Not connected — reload this tab';
+    const where = tab?.url ? new URL(tab.url).host : 'no tab';
+    line.textContent = `Not connected · ${where}`;
+    inject.hidden = !tab?.id;
   }
 }
 
@@ -78,6 +83,20 @@ async function render() {
     list.append(item);
   }
 }
+
+$('#inject').addEventListener('click', async () => {
+  const tab = await activeTab();
+  if (!tab?.id) return;
+  try {
+    // Manual injection for tabs that existed before the extension was reloaded.
+    // content.js guards against attaching twice, so this is safe to run anytime.
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+  } catch (error) {
+    $('#connection').textContent = `Refused · ${error?.message ?? 'injection failed'}`;
+    return;
+  }
+  await renderConnection();
+});
 
 $('#arming').addEventListener('click', async () => {
   const stored = await chrome.storage.local.get(ARMED_KEY).catch(() => ({}));

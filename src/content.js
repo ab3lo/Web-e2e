@@ -81,24 +81,31 @@ async function writeArmed(value) {
   }
 }
 
-void (async () => {
-  try {
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && changes[ARMED_KEY]) setArmed(changes[ARMED_KEY].newValue);
-    });
-  } catch {
-    // Storage unavailable; the toggle stays per-tab.
-  }
-  try {
-    const stored = await chrome.storage.local.get(ARMED_KEY);
-    setArmed(stored?.[ARMED_KEY]);
-  } catch {
-    // Default stays on.
-  }
-})();
-
 const adapter = Object.values(PLATFORMS).find((p) => location.hostname === p.host || location.hostname.endsWith(`.${p.host}`));
-if (adapter) start();
+
+// Declarative injection and the popup's manual injection share one isolated world.
+// Attaching twice would double every listener, so the second run is a no-op.
+if (!globalThis.__w2eAttached) {
+  globalThis.__w2eAttached = true;
+
+  void (async () => {
+    try {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'local' && changes[ARMED_KEY]) setArmed(changes[ARMED_KEY].newValue);
+      });
+    } catch {
+      // Storage unavailable; the toggle stays per-tab.
+    }
+    try {
+      const stored = await chrome.storage.local.get(ARMED_KEY);
+      setArmed(stored?.[ARMED_KEY]);
+    } catch {
+      // Default stays on.
+    }
+  })();
+
+  if (adapter) start();
+}
 
 function start() {
   const ask = (message) => chrome.runtime.sendMessage(message);

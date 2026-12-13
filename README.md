@@ -41,8 +41,10 @@ Open the popup. The **Page** line is the only diagnostic you need:
 
 - `Connected · @alice` — the content script is running in this tab.
 - `Connected · open a 1:1 chat` — running, but no conversation is open.
-- `Not connected — reload this tab` — the script is not injected: reload the tab, and check
-  **Details → Site access** includes the site. No shortcut can work in this state.
+- `Not connected · web.whatsapp.com` — the URL is right but the script was never injected.
+  Reload the tab; if that does not help, press **Inject into this tab** in the popup. It runs
+  `content.js` through `chrome.scripting` and is safe to press repeatedly.
+- `Not connected · chrome` — the popup is looking at a browser page, not a chat tab.
 
 ## Use
 

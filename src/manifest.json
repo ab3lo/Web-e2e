@@ -3,7 +3,7 @@
   "name": "Web-e2e",
   "version": "0.1.0",
   "description": "Signal-protocol encryption for WhatsApp Web and Instagram DMs.",
-  "permissions": ["unlimitedStorage", "storage"],
+  "permissions": ["unlimitedStorage", "storage", "scripting"],
   "host_permissions": [
     "https://web.whatsapp.com/*",
     "https://www.instagram.com/*"
