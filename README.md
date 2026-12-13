@@ -27,7 +27,11 @@ bun install
 bun run build
 ```
 
-`chrome://extensions` → Developer mode → **Load unpacked** → select `dist/`.
+`chrome://extensions` → Developer mode → **Load unpacked** → select the **`dist/`** folder
+inside the project, not the project folder itself. Chrome needs `dist/manifest.json` next
+to `dist/content.js` and `dist/sw.js`.
+
+After any code change: `bun run build`, then press Reload on the extension card.
 
 ## Use
 

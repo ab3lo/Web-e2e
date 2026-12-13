@@ -1,4 +1,4 @@
-import { cp, mkdir, rm } from 'node:fs/promises';
+import { access, cp, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const root = import.meta.dir;
@@ -30,6 +30,11 @@ for (const build of builds) {
   process.exit(1);
 }
 
-await cp(join(root, 'manifest.json'), join(dist, 'manifest.json'));
+await cp(join(root, 'src/manifest.json'), join(dist, 'manifest.json'));
 await cp(join(root, 'src/ui'), join(dist, 'ui'), { recursive: true });
-console.log('built dist/');
+
+// Fail here rather than with a cryptic Chrome load error.
+for (const file of ['manifest.json', 'sw.js', 'content.js', 'ui/popup.html', 'ui/popup.js']) {
+  await access(join(dist, file));
+}
+console.log('built dist/ — load unpacked from dist/, not the project root');
