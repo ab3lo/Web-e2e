@@ -13,6 +13,7 @@ ciphertext; decryption happens in the user's service worker.
 | UI | In-place rewrite | Matches how the chat is used. Plaintext transits the page inside the composer. |
 | Exchange | In-band invite frame | No backend, no account, no setup. |
 | Trust | TOFU, no verification UI | First contact can be substituted by the platform. See the README. |
+| Arming | `Ctrl+Shift+E`, persisted in `chrome.storage.local` | Off must mean the page behaves exactly as if the extension were absent. |
 | Platforms | WhatsApp, Instagram | Adapter objects; Messenger and X are two more objects. |
 
 ## Storage
@@ -22,7 +23,11 @@ meta      { identity, "sent:<peer>" }        // one identity record, handshake f
 peers     key -> { platform, handle, ik, bundle, keyChanged }
 sessions  address -> serialized SessionRecord
 cache     frame id -> { peer, text }          // single-use Signal keys need this
+chrome.storage.local  { armed: boolean }      // content script only, default true
 ```
+
+`armed` lives outside the database because it is UI state, not protocol state: the content
+script reads it at startup, watches it for cross-tab changes, and the popup writes it.
 
 `saveIdentity` is intentionally a no-op: libsignal passes `name.deviceId` and cannot parse
 a name containing dots back out, which Instagram handles do. Identity is recorded when an

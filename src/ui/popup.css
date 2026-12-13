@@ -119,3 +119,28 @@ button {
 button:hover {
   border-color: var(--muted);
 }
+
+button.toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+button.toggle .state {
+  font-weight: 600;
+}
+
+button.toggle[data-on="true"] .state {
+  color: #2ea043;
+}
+
+button.toggle[data-on="false"] .state {
+  color: var(--muted);
+}
+
+button.toggle .hint {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+}

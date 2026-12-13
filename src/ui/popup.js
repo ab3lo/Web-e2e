@@ -1,5 +1,15 @@
 const $ = (selector) => document.querySelector(selector);
 const send = (message) => chrome.runtime.sendMessage(message);
+const ARMED_KEY = 'armed';
+
+async function renderArming() {
+  const stored = await chrome.storage.local.get(ARMED_KEY).catch(() => ({}));
+  const on = stored?.[ARMED_KEY] !== false;
+  const button = $('#arming');
+  button.dataset.on = String(on);
+  button.setAttribute('aria-pressed', String(on));
+  button.querySelector('.state').textContent = on ? 'On' : 'Off';
+}
 
 async function render() {
   let status;
@@ -42,10 +52,17 @@ async function render() {
   }
 }
 
+$('#arming').addEventListener('click', async () => {
+  const stored = await chrome.storage.local.get(ARMED_KEY).catch(() => ({}));
+  await chrome.storage.local.set({ [ARMED_KEY]: stored?.[ARMED_KEY] === false });
+  await renderArming();
+});
+
 $('#wipe').addEventListener('click', async () => {
   if (!confirm('Delete all Web-e2e keys, sessions and cached messages?')) return;
   await send({ type: 'wipe' });
   await render();
 });
 
+renderArming();
 render();

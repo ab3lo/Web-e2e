@@ -39,6 +39,29 @@ After any code change: `bun run build`, then press Reload on the extension card.
 2. Type and press send. The message goes out as one encrypted frame.
 3. Your friend's extension shows the text with a 🔒 marker; so does yours.
 
+A small chip sits in the bottom-left of the page and shows the current state:
+
+```
+W2E on · @alice     encryption armed, peer known        (green)
+W2E on              encryption armed, no key yet        (amber)
+W2E off             messages send untouched             (grey)
+```
+
+Click the chip or press **Ctrl+Shift+E** to toggle. The state is shared across tabs and
+survives reloads, so "off" means off everywhere until you turn it back on.
+
+### Turning encryption off
+
+With the chip grey, the content script stops intercepting Enter and the send button
+entirely — WhatsApp and Instagram send your message themselves, byte for byte as typed.
+Incoming frames are still decrypted, because reading is passive; nothing is emitted on your
+behalf, including handshake replies. Toggle back on and the next send resumes the session
+that already exists, or repeats the invite if there is none.
+
+Use it for the one message that must not be a frame: a link preview you need, a message to
+someone without the extension, or a chat where the key is stuck and you need to say so out
+loud.
+
 ### First contact
 
 The first send to someone sends a small plaintext **invite** containing your public key and

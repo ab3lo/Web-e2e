@@ -58,6 +58,45 @@ const ERRORS = {
 };
 
 const DEBUG = true;
+
+// Armed means: intercept send and encrypt. Off means: hands off, plain text.
+// Persisted so every tab agrees, and so a reload does not silently flip it.
+const ARMED_KEY = 'armed';
+const armedWatchers = new Set();
+let armed = true;
+
+function setArmed(value) {
+  const next = value !== false;
+  if (next === armed) return;
+  armed = next;
+  for (const watch of armedWatchers) watch();
+}
+
+async function writeArmed(value) {
+  setArmed(value);
+  try {
+    await chrome.storage.local.set({ [ARMED_KEY]: value });
+  } catch {
+    // No storage permission: the toggle still works for this tab only.
+  }
+}
+
+void (async () => {
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes[ARMED_KEY]) setArmed(changes[ARMED_KEY].newValue);
+    });
+  } catch {
+    // Storage unavailable; the toggle stays per-tab.
+  }
+  try {
+    const stored = await chrome.storage.local.get(ARMED_KEY);
+    setArmed(stored?.[ARMED_KEY]);
+  } catch {
+    // Default stays on.
+  }
+})();
+
 const adapter = Object.values(PLATFORMS).find((p) => location.hostname === p.host || location.hostname.endsWith(`.${p.host}`));
 if (adapter) start();
 
@@ -120,24 +159,42 @@ function start() {
     }
   }
 
-  // Live probe: proves the script attached and what it can see.
-  if (DEBUG) {
-    const pill = document.createElement('div');
-    pill.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;'
-      + 'background:#111;color:#f87171;font:12px system-ui,sans-serif;padding:6px 10px;border-radius:6px';
-    (document.body ?? document.documentElement).append(pill);
-    const refresh = () => {
-      const el = composer();
-      const peer = peerNow();
-      pill.textContent = el
-        ? (peer ? `W2E ready · ${peer.handle}` : 'W2E no peer')
-        : (document.querySelector(adapter.root) ? 'W2E no composer' : 'W2E no panel');
-      pill.style.color = el && peer ? '#4ade80' : '#f87171';
-    };
-    refresh();
-    setInterval(refresh, 1500);
-    console.info('[web-e2e] attached', adapter.host, 'panel:', Boolean(document.querySelector(adapter.root)));
+  // Persistent state chip. Also a control: clicking it toggles, same as the shortcut.
+  const pill = document.createElement('div');
+  pill.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;cursor:pointer;'
+    + 'background:#111;color:#4ade80;font:12px system-ui,sans-serif;padding:6px 10px;'
+    + 'border-radius:6px;opacity:.9;user-select:none';
+  (document.body ?? document.documentElement).append(pill);
+
+  function toggle() {
+    const next = !armed;
+    void writeArmed(next);
+    notify(next
+      ? 'Web-e2e encryption ON — sends are encrypted'
+      : 'Web-e2e encryption OFF — messages send as plain text');
   }
+
+  function renderState() {
+    const peer = peerNow();
+    const label = peer ? (peer.handle.length > 16 ? `${peer.handle.slice(0, 15)}…` : peer.handle) : null;
+    pill.textContent = armed ? `W2E on${label ? ` · ${label}` : ''}` : 'W2E off';
+    pill.style.color = !armed ? '#9ca3af' : (peer ? '#4ade80' : '#fbbf24');
+    pill.title = armed
+      ? (peer
+        ? `Encrypting to ${peer.handle}. Ctrl+Shift+E or click to turn off.`
+        : 'Encryption on, but this chat has no key yet. Ctrl+Shift+E or click to turn off.')
+      : 'Encryption off, messages send as plain text. Ctrl+Shift+E or click to turn on.';
+  }
+
+  pill.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    toggle();
+  });
+  armedWatchers.add(renderState);
+  renderState();
+  setInterval(renderState, 1000);
+  console.info('[web-e2e] attached', adapter.host, 'panel:', Boolean(document.querySelector(adapter.root)));
 
   function notify(message) {
     let toast = document.getElementById('w2e-toast');
@@ -282,7 +339,9 @@ function start() {
     if (result?.ok && typeof result.text === 'string') rewrite(node, result.text);
     else if (result?.ok && result.handshake) rewrite(node, '🔐 Web-e2e handshake');
     if (result?.reply) {
-      if (handshake) await deliver(result.reply, { restore: true });
+      // Do not volunteer traffic while encryption is off; the invite stays queued
+      // in the peer's own handshake state and still works when we arm later.
+      if (handshake && armed) await deliver(result.reply, { restore: true });
     }
   }
 
@@ -314,11 +373,20 @@ function start() {
     }, 150);
   }).observe(document.documentElement, { childList: true, subtree: true });
 
+  // Toggle first, so it works regardless of what has focus in the page.
+  document.addEventListener('keydown', (event) => {
+    if (event.key?.toLowerCase() !== 'e' || event.altKey || !(event.ctrlKey || event.metaKey) || !event.shiftKey) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    toggle();
+  }, true);
+
   if (DEBUG) {
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter') return;
       const target = editableFrom(event) ?? composer(event);
       console.info('[web-e2e] enter', {
+        armed,
         editor: target ? `${target.tagName}${target.getAttribute('contenteditable') ? '[ce]' : ''}` : null,
         inPanel: Boolean(target && document.querySelector(adapter.root)?.contains(target)),
         peer: peerNow(),
@@ -328,7 +396,7 @@ function start() {
   }
 
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || programmatic) return;
+    if (!armed || event.key !== 'Enter' || event.shiftKey || event.isComposing || programmatic) return;
     // Trust the editor the keystroke actually came from; selectors only gate it.
     const el = editableFrom(event);
     if (!el || !textOf(el).trim()) return;
@@ -341,7 +409,7 @@ function start() {
   }, true);
 
   document.addEventListener('click', (event) => {
-    if (programmatic) return;
+    if (!armed || programmatic) return;
     const path = event.composedPath?.() ?? [event.target];
     const target = path.find((node) => node instanceof Element && node.matches?.(adapter.send));
     if (!target) return;
