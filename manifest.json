@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Web-e2e",
+  "version": "0.1.0",
+  "description": "Signal-protocol encryption for WhatsApp Web and Instagram DMs.",
+  "permissions": ["unlimitedStorage"],
+  "host_permissions": [
+    "https://web.whatsapp.com/*",
+    "https://www.instagram.com/*"
+  ],
+  "background": {
+    "service_worker": "sw.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://web.whatsapp.com/*", "https://www.instagram.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Web-e2e",
+    "default_popup": "ui/popup.html"
+  }
+}

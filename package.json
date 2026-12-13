@@ -1,0 +1,15 @@
+{
+  "name": "web-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Signal-protocol encryption for WhatsApp Web and Instagram DMs.",
+  "scripts": {
+    "build": "bun run build.js",
+    "watch": "bun run build.js --watch",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@privacyresearch/libsignal-protocol-typescript": "^0.0.16"
+  }
+}

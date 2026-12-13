@@ -1,0 +1,93 @@
+# Web-e2e
+
+End-to-end encryption for the chat you already use.
+
+Web-e2e is a Chromium extension that puts the Signal protocol in front of WhatsApp Web and
+Instagram DMs. Messages are encrypted in your browser before the platform receives them
+and decrypted in your friend's browser. What the platform stores is opaque.
+
+> **What this does and does not protect.** It protects message *bodies* from being stored,
+> retained or later leaked by the platform, and from passive network observers. It does
+> not hide metadata (who, when, how often), and it does not protect against malware, a
+> compromised browser profile, or the platform's own page scripts, which can read the
+> composer before it is encrypted. First contact is trust-on-first-use: because keys are
+> exchanged through the chat, a platform that substitutes keys cannot be detected. The
+> popup shows fingerprints so you can compare them out of band.
+
+## Requirements
+
+- Chromium 120+ (Chrome, Brave, Edge)
+- Both people need the extension. One without it receives a single unreadable frame.
+- 1:1 chats only. Groups, media, voice notes and reactions are not encrypted.
+
+## Install
+
+```sh
+bun install
+bun run build
+```
+
+`chrome://extensions` → Developer mode → **Load unpacked** → select `dist/`.
+
+## Use
+
+1. Open a 1:1 chat on `web.whatsapp.com` or `instagram.com/direct`.
+2. Type and press send. The message goes out as one encrypted frame.
+3. Your friend's extension shows the text with a 🔒 marker; so does yours.
+
+### First contact
+
+The first send to someone sends a small plaintext **invite** containing your public key and
+leaves your draft in the box. Their extension stores the key and replies with its own.
+Press send again and the message is encrypted. No server, no account, no code to exchange.
+
+If they do not have the extension, the invite sits in the chat as an opaque frame and
+nothing else happens. Nothing is ever sent in plaintext.
+
+### Changed keys
+
+If a friend's key changes (reinstall, new browser profile), Web-e2e refuses to encrypt and
+marks the peer in the popup. Wipe keys to start over — it never silently trusts a new key.
+
+## How it works
+
+```
+you type ──► content script ──► service worker ──► [[w2e:1:…]] ──► platform ──► friend
+                                   keys, sessions                       │
+                                                                        ▼
+                                                          service worker decrypts
+                                                                        │
+                                                       content script rewrites
+                                                       the bubble in place
+```
+
+- **Signal protocol** (X3DH with a signed prekey, then the double ratchet) gives forward
+  secrecy and post-compromise recovery.
+- **Keys never leave the service worker.** Content scripts and pages only see ciphertext
+  frames and message ids.
+- **IndexedDB** stores the identity, peers, sessions, and a decrypted-message cache.
+- **No backend.** Key exchange rides on the chat itself.
+
+## Limits
+
+- Decrypted text is cached locally so re-rendered bubbles can be refilled; Signal message
+  keys are single-use. **Wipe keys** clears everything, including that cache.
+- One browser profile is one device. There is no multi-device identity.
+- Messages longer than the platform's safe size are refused rather than split.
+- Losing extension storage means losing the ability to decrypt older messages.
+- Platforms change their DOM; when they do, encryption stops rather than falling back to
+  plaintext. Failure is always closed.
+
+## Development
+
+```sh
+bun test          # frame codec and peer identity parsing
+bun run build     # -> dist/
+```
+
+Layout: `src/shared.js` (wire format, identity parsing), `src/store.js` (IndexedDB +
+Signal store), `src/sw.js` (keys, sessions, handshake), `src/content.js` (adapters and DOM),
+`src/ui/` (popup). `plan.md` has the rationale and failure policy.
+
+Adding a platform means one more entry in `PLATFORMS` in `src/content.js` and a host
+permission — nothing in `core` or `sw.js` changes.
