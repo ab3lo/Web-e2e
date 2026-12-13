@@ -6,7 +6,7 @@ const PLATFORMS = {
   whatsapp: {
     host: 'web.whatsapp.com',
     root: '#main',
-    composer: '#main footer div[contenteditable="true"]',
+    composer: 'footer [contenteditable]:not([contenteditable="false"])',
     send: 'span[data-icon="send"], button[aria-label^="Send"]',
     maxLen: 4000,
     peer() {
@@ -22,7 +22,7 @@ const PLATFORMS = {
   instagram: {
     host: 'instagram.com',
     root: '[role="main"]',
-    composer: '[role="main"] div[contenteditable="true"][role="textbox"], [role="main"] textarea',
+    composer: 'div[contenteditable][role="textbox"], textarea',
     send: '[aria-label="Send"], [aria-label="Send message"]',
     maxLen: 800,
     peer() {
@@ -53,6 +53,8 @@ const ERRORS = {
 const adapter = Object.values(PLATFORMS).find((p) => location.hostname === p.host || location.hostname.endsWith(`.${p.host}`));
 if (adapter) start();
 
+const DEBUG = true;
+
 function start() {
   const ask = (message) => chrome.runtime.sendMessage(message);
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -60,7 +62,27 @@ function start() {
   let programmatic = false;
   let delivering = false;
 
-  const composer = () => document.querySelector(adapter.composer);
+  // Proxy for "this script is alive". Remove once the DOM hooks are proven.
+  if (DEBUG) {
+    const pill = document.createElement('div');
+    pill.textContent = 'Web-e2e active';
+    pill.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;'
+      + 'background:#111;color:#4ade80;font:12px system-ui,sans-serif;padding:6px 10px;border-radius:6px';
+    document.body.append(pill);
+    setTimeout(() => pill.remove(), 2500);
+    console.info('[web-e2e] attached', adapter.host);
+  }
+
+  const composer = () => {
+    const scope = document.querySelector(adapter.root);
+    if (!scope) return null;
+    const known = scope.querySelector(adapter.composer);
+    if (known) return known;
+    return [...scope.querySelectorAll('[contenteditable], textarea')]
+      .filter((el) => el.isContentEditable || el.tagName === 'TEXTAREA')
+      .filter((el) => el.offsetParent !== null)
+      .at(-1) ?? null;
+  };
   const textOf = (el) => (el.isContentEditable ? el.innerText : el.value);
 
   function notify(message) {
@@ -239,6 +261,18 @@ function start() {
       for (const node of nodes) if (node.isConnected) scan(node);
     }, 150);
   }).observe(document.documentElement, { childList: true, subtree: true });
+
+  if (DEBUG) {
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      const target = event.target instanceof Element ? event.target.closest('[contenteditable], textarea') : null;
+      console.info('[web-e2e] enter', {
+        composer: composer()?.tagName ?? null,
+        peer: adapter.peer(),
+        typed: target ? (target.isContentEditable ? target.innerText : target.value).slice(0, 40) : null,
+      });
+    }, true);
+  }
 
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || programmatic) return;
