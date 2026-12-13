@@ -38,6 +38,21 @@ function showArmed(on) {
   button.querySelector('.state').textContent = on ? 'On' : 'Off';
 }
 
+// A suggested key can be refused by the browser; show what is actually bound.
+async function renderShortcut() {
+  const hint = $('#shortcut');
+  try {
+    const commands = await chrome.commands.getAll();
+    const toggle = commands.find((command) => command.name === 'toggle');
+    hint.textContent = toggle?.shortcut || 'not bound';
+    hint.title = toggle?.shortcut
+      ? 'Toggle encryption'
+      : 'Set it at the browser shortcuts page for this extension';
+  } catch {
+    hint.textContent = 'Ctrl+Shift+E';
+  }
+}
+
 async function renderArming() {
   const stored = await chrome.storage.local.get(ARMED_KEY).catch(() => ({}));
   showArmed(stored?.[ARMED_KEY] !== false);
@@ -123,5 +138,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 renderArming();
+renderShortcut();
 renderConnection();
 render();

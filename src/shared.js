@@ -20,7 +20,10 @@ export function isFrame(text) {
   return FRAME.test(text.trim());
 }
 
-export function b64url(bytes) {
+// Accepts a Uint8Array or a raw ArrayBuffer: key material arrives as both, and
+// reading `.length` on an ArrayBuffer silently yields nothing.
+export function b64url(value) {
+  const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));

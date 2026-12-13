@@ -5,10 +5,64 @@ import {
 import {
   ab, b64url, decode, encode, fingerprint, peerKey, randomId, sameKey, unb64url,
 } from './shared.js';
-import { all, clearAll, get, put, signalStore } from './store.js';
+import { all, clearAll, get, pruneCache, put, signalStore } from './store.js';
 
 // libsignal looks for `window.crypto`, which does not exist in a worker.
 setWebCrypto(self.crypto);
+
+// The armed flag belongs to the browser, not to a page: the command and the popup
+// both write it here, and every content script follows it through storage events.
+const ARMED_KEY = 'armed';
+const TARGETS = ['https://web.whatsapp.com/*', 'https://www.instagram.com/*'];
+let lastToggle = 0;
+
+async function armedState() {
+  try {
+    return (await chrome.storage.local.get(ARMED_KEY))?.[ARMED_KEY] !== false;
+  } catch {
+    return true;
+  }
+}
+
+// Declarative injection misses tabs that were already open, and the command can be
+// pressed while one of them is focused. Push the script in and let its own guard
+// make repeat injections harmless.
+async function injectOpenTabs() {
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({ url: TARGETS });
+  } catch {
+    return;
+  }
+  await Promise.all(tabs.map(async (tab) => {
+    if (!tab.id) return;
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+    } catch {
+      // Restricted page or no access yet; the next navigation handles it.
+    }
+  }));
+}
+
+async function toggleArmed() {
+  const now = Date.now();
+  if (now - lastToggle < 300) return; // command and page both report the same keypress
+  lastToggle = now;
+  try {
+    await chrome.storage.local.set({ [ARMED_KEY]: !(await armedState()) });
+  } catch {
+    // Storage is unavailable; nothing sensible to do.
+  }
+}
+
+if (chrome.commands?.onCommand) {
+  chrome.commands.onCommand.addListener((command) => {
+    if (command === 'toggle') void toggleArmed();
+  });
+}
+
+chrome.runtime.onInstalled.addListener(() => void injectOpenTabs());
+chrome.runtime.onStartup.addListener(() => void injectOpenTabs());
 
 const ready = ensureIdentity();
 
@@ -98,10 +152,20 @@ async function decryptText(peer, payload) {
   return { ok: true, text: new TextDecoder().decode(plain) };
 }
 
+// Upper bound on the encoded frame: base64 inflates 4/3, plus Signal's per-message
+// overhead and the JSON envelope. Generous on purpose — it only skips work that cannot
+// possibly fit, and the exact check still runs after encryption.
+function probablyTooLong(text, max) {
+  return (text.length * 4) / 3 + 160 > max;
+}
+
 async function onEncrypt({ peer, text, maxLen }) {
   if (!peer?.platform || !peer?.handle || typeof text !== 'string' || !text.trim()) {
     return { ok: false, code: 'bad-request' };
   }
+  const max = Math.min(Math.max(Number(maxLen) || 4000, 400), 8000);
+  if (probablyTooLong(text, max)) return { ok: false, code: 'too-long', max };
+
   const key = peerKey(peer.platform, peer.handle);
   const row = await get('peers', key);
   if (row?.keyChanged) return { ok: false, code: 'key-changed' };
@@ -113,7 +177,8 @@ async function onEncrypt({ peer, text, maxLen }) {
         display: peer.display ?? peer.handle, created: Date.now(), lastSeen: Date.now(),
       });
     }
-    await put('meta', '1', `sent:${key}`);
+    // The handshake marker is set by `delivered`, not here: a frame that never left
+    // the box must not silence our reply to the peer's own invite.
     return { ok: true, mode: 'invite', frame: encode(await ownInvite()) };
   }
 
@@ -126,11 +191,18 @@ async function onEncrypt({ peer, text, maxLen }) {
   if (!result.ok) return result;
 
   const frame = encode({ t: 'msg', id: result.id, ty: result.ty, b: result.body });
-  const max = Math.min(Math.max(Number(maxLen) || 4000, 400), 8000);
   if (frame.length > max) return { ok: false, code: 'too-long', max };
 
   await put('cache', { id: result.id, peer: key, text, ts: Date.now() });
+  await pruneCache();
   return { ok: true, mode: 'send', frame };
+}
+
+// Called by the content script only once the frame has actually left the composer.
+async function onDelivered({ peer }) {
+  if (!peer?.platform || !peer?.handle) return { ok: false, code: 'bad-request' };
+  await put('meta', '1', `sent:${peerKey(peer.platform, peer.handle)}`);
+  return { ok: true };
 }
 
 async function onFrame({ peer, frame }) {
@@ -162,10 +234,10 @@ async function onFrame({ peer, frame }) {
       ik, bundle: payload, lastSeen: Date.now(),
     });
 
-    // Reply at most once per peer, and only to the first invite. A re-rendered
-    // invite bubble must never re-handshake and replace a live session.
+    // Reply at most once per peer: the marker is written only after the reply frame
+    // has actually been delivered (see `onDelivered`), so a failed send still lets us
+    // answer the next invite instead of going permanently mute.
     if (await get('meta', `sent:${key}`)) return { ok: true, handshake: true };
-    await put('meta', '1', `sent:${key}`);
 
     let established;
     try {
@@ -192,6 +264,7 @@ async function onFrame({ peer, frame }) {
   }
   if (!result.ok) return result;
   await put('cache', { id: payload.id, peer: key, text: result.text, ts: Date.now() });
+  await pruneCache();
   return result;
 }
 
@@ -223,6 +296,8 @@ function route(message) {
     case 'encrypt': return onEncrypt(message);
     case 'frame': return onFrame(message);
     case 'wipe': return onWipe();
+    case 'delivered': return onDelivered(message);
+    case 'toggle': return toggleArmed().then(async () => ({ ok: true, armed: await armedState() }));
     default: return Promise.resolve({ ok: false, code: 'bad-request' });
   }
 }

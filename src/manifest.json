@@ -22,5 +22,11 @@
   "action": {
     "default_title": "Web-e2e",
     "default_popup": "ui/popup.html"
+  },
+  "commands": {
+    "toggle": {
+      "suggested_key": { "default": "Ctrl+Shift+E" },
+      "description": "Toggle Web-e2e encryption"
+    }
   }
 }

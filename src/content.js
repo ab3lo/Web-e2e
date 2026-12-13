@@ -57,7 +57,9 @@ const ERRORS = {
   'bad-invite': 'invalid invitation',
 };
 
-const DEBUG = true;
+// Debug output is opt-in (`storage.local.debug = true`); the chip is always shown
+// because it is the toggle, not a diagnostic.
+let DEBUG = false;
 
 // Armed means: intercept send and encrypt. Off means: hands off, plain text.
 // Persisted so every tab agrees, and so a reload does not silently flip it.
@@ -92,15 +94,20 @@ if (!globalThis.__w2eAttached) {
     try {
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area === 'local' && changes[ARMED_KEY]) setArmed(changes[ARMED_KEY].newValue);
+        if (area === 'local' && 'debug' in changes) DEBUG = changes.debug.newValue === true;
       });
     } catch {
       // Storage unavailable; the toggle stays per-tab.
     }
     try {
-      const stored = await chrome.storage.local.get(ARMED_KEY);
+      const stored = await chrome.storage.local.get([ARMED_KEY, 'debug']);
       setArmed(stored?.[ARMED_KEY]);
+      DEBUG = stored?.debug === true;
     } catch {
-      // Default stays on.
+      // Defaults stay in force.
+    }
+    if (DEBUG && adapter) {
+      console.info('[web-e2e] attached', adapter.host, 'panel:', Boolean(document.querySelector(adapter.root)));
     }
   })();
 
@@ -181,16 +188,23 @@ function start() {
       : 'Web-e2e encryption OFF — messages send as plain text');
   }
 
+  let rendered = '';
   function renderState() {
     const peer = peerNow();
     const label = peer ? (peer.handle.length > 16 ? `${peer.handle.slice(0, 15)}…` : peer.handle) : null;
-    pill.textContent = armed ? `W2E on${label ? ` · ${label}` : ''}` : 'W2E off';
-    pill.style.color = !armed ? '#9ca3af' : (peer ? '#4ade80' : '#fbbf24');
-    pill.title = armed
+    const text = armed ? `W2E on${label ? ` · ${label}` : ''}` : 'W2E off';
+    const color = !armed ? '#9ca3af' : (peer ? '#4ade80' : '#fbbf24');
+    const title = armed
       ? (peer
         ? `Encrypting to ${peer.handle}. Ctrl+Shift+E or click to turn off.`
         : 'Encryption on, but this chat has no key yet. Ctrl+Shift+E or click to turn off.')
       : 'Encryption off, messages send as plain text. Ctrl+Shift+E or click to turn on.';
+    const signature = `${text}|${color}|${title}`;
+    if (signature === rendered) return; // the peer lookup is the expensive part
+    rendered = signature;
+    pill.textContent = text;
+    pill.style.color = color;
+    pill.title = title;
   }
 
   pill.addEventListener('click', (event) => {
@@ -200,8 +214,7 @@ function start() {
   });
   armedWatchers.add(renderState);
   renderState();
-  setInterval(renderState, 1000);
-  console.info('[web-e2e] attached', adapter.host, 'panel:', Boolean(document.querySelector(adapter.root)));
+  setInterval(renderState, 2000);
 
   function notify(message) {
     let toast = document.getElementById('w2e-toast');
@@ -252,13 +265,16 @@ function start() {
     else pressEnter(el);
   }
 
+  // Returns true only if the frame actually left the composer, so the caller can put
+  // the user's original words back instead of losing them.
   async function deliver(frame, { restore = false } = {}) {
-    if (delivering) return;
+    if (delivering) return false;
     const el = composer();
-    if (!el) return;
+    if (!el) return false;
     delivering = true;
     const draft = restore ? textOf(el) : '';
     programmatic = true;
+    let sent = false;
     try {
       write(el, frame);
       await sleep(80);
@@ -267,6 +283,7 @@ function start() {
       // The platform may still be enabling its send button.
       if (el.isConnected && textOf(el).trim() === frame) pressEnter(el);
       await sleep(120);
+      sent = !el.isConnected || textOf(el).trim() !== frame;
     } finally {
       programmatic = false;
       delivering = false;
@@ -275,11 +292,13 @@ function start() {
       await sleep(120);
       write(el, draft);
     }
+    return sent;
   }
 
   async function sendCurrent(el = composer()) {
     if (busy || !el) return;
-    const text = textOf(el).trim();
+    const original = textOf(el);
+    const text = original.trim();
     if (!text || isFrame(text)) return;
 
     const peer = peerNow();
@@ -305,7 +324,15 @@ function start() {
       if (result.mode === 'invite') {
         notify('Web-e2e invite sent. Press send again once your friend accepts.');
       }
-      await deliver(result.frame, { restore: result.mode === 'invite' });
+
+      const sent = await deliver(result.frame, { restore: result.mode === 'invite' });
+      if (!sent) {
+        // The frame replaced the draft but never left the box; give the words back.
+        if (textOf(el).trim() !== text) write(el, original);
+        notify('Web-e2e: could not deliver — your message is back in the box');
+        return;
+      }
+      await ask({ type: 'delivered', peer }).catch(() => {});
     } finally {
       clearTimeout(slow);
       busy = false;
@@ -329,7 +356,6 @@ function start() {
     const raw = node.nodeValue ?? '';
     if (!raw.includes('[[w2e:1:') || !isFrame(raw)) return;
 
-    parent.dataset.w2e = '1';
     const peer = peerNow();
     if (!peer) return;
 
@@ -339,16 +365,21 @@ function start() {
     try {
       result = await ask({ type: 'frame', peer, frame });
     } catch {
+      // Transport failure, not a bad frame: leave the bubble unmarked so a later
+      // mutation gets another chance instead of freezing it as ciphertext.
       return;
     }
-    if (!node.isConnected) return;
+    if (!result || !node.isConnected) return;
 
-    if (result?.ok && typeof result.text === 'string') rewrite(node, result.text);
-    else if (result?.ok && result.handshake) rewrite(node, '🔐 Web-e2e handshake');
-    if (result?.reply) {
-      // Do not volunteer traffic while encryption is off; the invite stays queued
-      // in the peer's own handshake state and still works when we arm later.
-      if (handshake && armed) await deliver(result.reply, { restore: true });
+    parent.dataset.w2e = '1';
+
+    if (result.ok && typeof result.text === 'string') rewrite(node, result.text);
+    else if (result.ok && result.handshake) rewrite(node, '🔐 Web-e2e handshake');
+
+    // Only handshake while armed: an off state means this extension emits nothing.
+    if (result.ok && result.reply && handshake && armed) {
+      const sent = await deliver(result.reply, { restore: true });
+      if (sent) await ask({ type: 'delivered', peer }).catch(() => {});
     }
   }
 
@@ -368,7 +399,10 @@ function start() {
   let scheduled = false;
   new MutationObserver((mutations) => {
     for (const mutation of mutations) {
-      for (const node of mutation.addedNodes) queue.add(node);
+      // Platforms update a bubble in place rather than replacing it, so text edits
+      // have to be watched too or a frame that arrives late never gets rewritten.
+      if (mutation.type === 'characterData') queue.add(mutation.target);
+      else for (const node of mutation.addedNodes) queue.add(node);
     }
     if (scheduled || queue.size === 0) return;
     scheduled = true;
@@ -378,7 +412,7 @@ function start() {
       queue.clear();
       for (const node of nodes) if (node.isConnected) scan(node);
     }, 150);
-  }).observe(document.documentElement, { childList: true, subtree: true });
+  }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
 
   // The popup pings the page to prove the content script is alive in this tab.
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
@@ -394,30 +428,29 @@ function start() {
     return false;
   });
 
-  // Toggle first, so it works regardless of what has focus in the page.
+  // Toggle first, so it works regardless of what has focus in the page. The worker
+  // debounces this against the identical chrome.commands event.
   document.addEventListener('keydown', (event) => {
     if (event.key?.toLowerCase() !== 'e' || event.altKey || !(event.ctrlKey || event.metaKey) || !event.shiftKey) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    toggle();
+    ask({ type: 'toggle' }).catch(() => notify('Web-e2e: extension not responding — reload it'));
   }, true);
 
-  if (DEBUG) {
-    document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter') return;
-      const target = editableFrom(event) ?? composer(event);
-      console.info('[web-e2e] enter', {
-        armed,
-        editor: target ? `${target.tagName}${target.getAttribute('contenteditable') ? '[ce]' : ''}` : null,
-        inPanel: Boolean(target && document.querySelector(adapter.root)?.contains(target)),
-        peer: peerNow(),
-        typed: target ? textOf(target).slice(0, 40) : null,
-      });
-    }, true);
-  }
+  document.addEventListener('keydown', (event) => {
+    if (!DEBUG || event.key !== 'Enter') return;
+    const target = editableFrom(event) ?? composer(event);
+    console.info('[web-e2e] enter', {
+      armed,
+      editor: target ? `${target.tagName}${target.getAttribute('contenteditable') ? '[ce]' : ''}` : null,
+      inPanel: Boolean(target && document.querySelector(adapter.root)?.contains(target)),
+      peer: peerNow(),
+      typed: target ? textOf(target).slice(0, 40) : null,
+    });
+  }, true);
 
   document.addEventListener('keydown', (event) => {
-    if (!armed || event.key !== 'Enter' || event.shiftKey || event.isComposing || programmatic) return;
+    if (!armed || event.repeat || event.key !== 'Enter' || event.shiftKey || event.isComposing || programmatic) return;
     // Trust the editor the keystroke actually came from; selectors only gate it.
     const el = editableFrom(event);
     if (!el || !textOf(el).trim()) return;

@@ -60,8 +60,11 @@ W2E on              encryption armed, no key yet        (amber)
 W2E off             messages send untouched             (grey)
 ```
 
-Click the chip or press **Ctrl+Shift+E** to toggle. The state is shared across tabs and
-survives reloads, so "off" means off everywhere until you turn it back on.
+Click the chip or press **Ctrl+Shift+E** to toggle. The shortcut is a browser command, so
+it works whether or not the page has focus and even before the content script has been
+injected; the popup shows whatever key is actually bound, and it can be rebound at
+`chrome://extensions/shortcuts`. The state is shared across tabs and survives reloads, so
+"off" means off everywhere until you turn it back on.
 
 ### Turning encryption off
 
@@ -121,7 +124,7 @@ you type ──► content script ──► service worker ──► [[w2e:1:…
 ## Development
 
 ```sh
-bun test          # frame codec and peer identity parsing
+bun test          # wire format, storage, service worker, content script
 bun run build     # -> dist/
 ```
 

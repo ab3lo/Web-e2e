@@ -7,6 +7,7 @@ const sent = [];
 const storage = {};
 const listeners = [];
 const messageListeners = [];
+const wire = []; // exactly what the platform was handed, frame or plaintext
 
 const window = new Window({ url: 'https://web.whatsapp.com/' });
 window.document.body.innerHTML = `
@@ -27,22 +28,41 @@ for (const key of [
   globalThis[key] = key === 'location' ? window.location : window[key];
 }
 
-// happy-dom has no command layer and no timers worth leaking; keep the test deterministic.
+// happy-dom has no command layer; keep the test deterministic.
 window.document.execCommand = () => false;
 window.setInterval = () => 0;
+
+// The platform side: sending consumes the composer, exactly as a real one does.
+// `platformSends = false` models the failure that used to eat the user's draft.
+let platformSends = true;
+function consume() {
+  if (!platformSends) return;
+  wire.push(composer().textContent);
+  composer().textContent = '';
+}
 
 globalThis.chrome = {
   runtime: {
     sendMessage: async (message) => {
       sent.push(message);
       if (message.type === 'encrypt') return { ok: true, mode: 'send', frame: '[[w2e:1:PAYLOAD]]' };
+      if (message.type === 'toggle') {
+        // Stands in for the worker, which owns the flag and writes it to storage.
+        storage.armed = storage.armed === false;
+        for (const fn of listeners) fn({ armed: { newValue: storage.armed } }, 'local');
+        return { ok: true, armed: storage.armed };
+      }
       return { ok: true };
     },
     onMessage: { addListener: (fn) => messageListeners.push(fn) },
   },
   storage: {
     local: {
-      get: async (key) => ({ [key]: storage[key] }),
+      get: async (keys) => {
+        if (Array.isArray(keys)) return Object.fromEntries(keys.map((k) => [k, storage[k]]));
+        if (keys == null) return { ...storage };
+        return { [keys]: storage[keys] };
+      },
       set: async (values) => { Object.assign(storage, values); },
     },
     onChanged: { addListener: (fn) => listeners.push(fn) },
@@ -51,6 +71,7 @@ globalThis.chrome = {
 
 const composer = () => window.document.querySelector('#main footer [contenteditable="true"]');
 const chip = () => [...window.document.body.children].find((el) => el.textContent.startsWith('W2E'));
+const toast = () => document.getElementById('w2e-toast')?.textContent ?? '';
 const key = (k, mods = {}) => new window.KeyboardEvent('keydown', {
   key: k, bubbles: true, cancelable: true, ...mods,
 });
@@ -60,6 +81,17 @@ function messageToPage(message) {
     for (const fn of messageListeners) fn(message, {}, resolve);
   });
 }
+
+// Registered before the content script loads; the document-level capture listener in
+// the script still runs first, which is exactly how a real page behaves.
+window.document.querySelector('#main footer button').addEventListener('click', consume);
+composer().addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') consume();
+});
+
+const setArmed = (value) => {
+  for (const fn of listeners) fn({ armed: { newValue: value } }, 'local');
+};
 
 beforeAll(async () => {
   await import('../src/content.js');
@@ -76,49 +108,81 @@ describe('content script on whatsapp', () => {
     expect(chip().textContent).toBe('W2E on · +15551234567');
   });
 
-  test('ctrl+shift+e flips state, chip, and storage', () => {
+  test('ctrl+shift+e asks the worker and the chip follows storage', async () => {
     window.document.dispatchEvent(key('E', { ctrlKey: true, shiftKey: true }));
+    await Bun.sleep(30);
+    expect(sent.some((m) => m.type === 'toggle')).toBe(true);
     expect(storage.armed).toBe(false);
     expect(chip().textContent).toBe('W2E off');
 
     window.document.dispatchEvent(key('E', { ctrlKey: true, shiftKey: true }));
+    await Bun.sleep(30);
     expect(storage.armed).toBe(true);
     expect(chip().textContent).toBe('W2E on · +15551234567');
   });
 
   test('a storage change from another tab updates the chip', () => {
-    for (const fn of listeners) fn({ armed: { newValue: false } }, 'local');
+    setArmed(false);
     expect(chip().textContent).toBe('W2E off');
-    for (const fn of listeners) fn({ armed: { newValue: true } }, 'local');
+    setArmed(true);
     expect(chip().textContent).toBe('W2E on · +15551234567');
   });
 
-  test('enter is intercepted and the composer becomes a frame', async () => {
+  test('armed enter hands the platform a frame, never the words', async () => {
     sent.length = 0;
-    const el = composer();
-    el.textContent = 'hello there';
-    el.dispatchEvent(key('Enter'));
+    wire.length = 0;
+    composer().textContent = 'hello there';
+    composer().dispatchEvent(key('Enter'));
 
     await Bun.sleep(500);
     expect(sent[0]?.type).toBe('encrypt');
     expect(sent[0]?.text).toBe('hello there');
     expect(sent[0]?.peer).toEqual({ platform: 'whatsapp', handle: '+15551234567', display: '+15551234567' });
-    expect(composer().textContent).toContain('[[w2e:1:');
+    expect(wire.at(-1)).toContain('[[w2e:1:');
+    expect(composer().textContent).toBe(''); // frame left the box
+    expect(sent.some((m) => m.type === 'delivered')).toBe(true);
   });
 
-  test('while off, enter is left to the platform', async () => {
-    for (const fn of listeners) fn({ armed: { newValue: false } }, 'local');
+  test('disarmed enter hands the platform the words themselves', async () => {
+    setArmed(false);
     sent.length = 0;
-    const el = composer();
-    el.textContent = 'plain text';
+    wire.length = 0;
+    composer().textContent = 'plain text';
     const event = key('Enter');
-    el.dispatchEvent(event);
+    composer().dispatchEvent(event);
 
-    await Bun.sleep(120);
+    await Bun.sleep(150);
     expect(sent.length).toBe(0);
     expect(event.defaultPrevented).toBe(false);
-    expect(composer().textContent).toBe('plain text');
-    for (const fn of listeners) fn({ armed: { newValue: true } }, 'local');
+    expect(wire.at(-1)).toBe('plain text');
+    setArmed(true);
+  });
+
+  test('a failed delivery gives the draft back instead of losing it', async () => {
+    platformSends = false;
+    sent.length = 0;
+    wire.length = 0;
+    composer().textContent = 'do not lose me';
+
+    composer().dispatchEvent(key('Enter'));
+    await Bun.sleep(500);
+
+    expect(sent.some((m) => m.type === 'encrypt')).toBe(true);
+    expect(composer().textContent).toBe('do not lose me');
+    expect(toast()).toContain('back in the box');
+    expect(sent.some((m) => m.type === 'delivered')).toBe(false);
+
+    platformSends = true;
+    composer().textContent = '';
+  });
+
+  test('a repeat of the enter key does not trigger a second send', async () => {
+    sent.length = 0;
+    composer().textContent = 'hold enter';
+    composer().dispatchEvent(key('Enter', { repeat: true }));
+    await Bun.sleep(80);
+    expect(sent.filter((m) => m.type === 'encrypt').length).toBe(0);
+    composer().textContent = '';
   });
 
   test('the popup can ping the page and switch it', async () => {
