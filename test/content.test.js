@@ -1,0 +1,135 @@
+// Runs the real content script against a fake WhatsApp page. This is the layer that
+// repeatedly failed in the browser, so it gets asserted rather than reasoned about.
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { Window } from 'happy-dom';
+
+const sent = [];
+const storage = {};
+const listeners = [];
+const messageListeners = [];
+
+const window = new Window({ url: 'https://web.whatsapp.com/' });
+window.document.body.innerHTML = `
+  <div id="main">
+    <header><span dir="auto">+15551234567</span></header>
+    <div data-id="false_15551234567@c.us_3EB0ABC"></div>
+    <footer>
+      <div contenteditable="true" role="textbox"></div>
+      <button aria-label="Send"><span data-icon="send"></span></button>
+    </footer>
+  </div>`;
+
+for (const key of [
+  'document', 'Node', 'NodeFilter', 'Element', 'HTMLElement', 'Event',
+  'KeyboardEvent', 'InputEvent', 'MutationObserver', 'HTMLTextAreaElement',
+  'HTMLInputElement', 'getSelection', 'location',
+]) {
+  globalThis[key] = key === 'location' ? window.location : window[key];
+}
+
+// happy-dom has no command layer and no timers worth leaking; keep the test deterministic.
+window.document.execCommand = () => false;
+window.setInterval = () => 0;
+
+globalThis.chrome = {
+  runtime: {
+    sendMessage: async (message) => {
+      sent.push(message);
+      if (message.type === 'encrypt') return { ok: true, mode: 'send', frame: '[[w2e:1:PAYLOAD]]' };
+      return { ok: true };
+    },
+    onMessage: { addListener: (fn) => messageListeners.push(fn) },
+  },
+  storage: {
+    local: {
+      get: async (key) => ({ [key]: storage[key] }),
+      set: async (values) => { Object.assign(storage, values); },
+    },
+    onChanged: { addListener: (fn) => listeners.push(fn) },
+  },
+};
+
+const composer = () => window.document.querySelector('#main footer [contenteditable="true"]');
+const chip = () => [...window.document.body.children].find((el) => el.textContent.startsWith('W2E'));
+const key = (k, mods = {}) => new window.KeyboardEvent('keydown', {
+  key: k, bubbles: true, cancelable: true, ...mods,
+});
+
+function messageToPage(message) {
+  return new Promise((resolve) => {
+    for (const fn of messageListeners) fn(message, {}, resolve);
+  });
+}
+
+beforeAll(async () => {
+  await import('../src/content.js');
+  await Bun.sleep(20);
+});
+
+afterAll(() => {
+  void window.happyDOM?.close?.();
+});
+
+describe('content script on whatsapp', () => {
+  test('attaches and mounts the state chip', () => {
+    expect(chip()).toBeTruthy();
+    expect(chip().textContent).toBe('W2E on · +15551234567');
+  });
+
+  test('ctrl+shift+e flips state, chip, and storage', () => {
+    window.document.dispatchEvent(key('E', { ctrlKey: true, shiftKey: true }));
+    expect(storage.armed).toBe(false);
+    expect(chip().textContent).toBe('W2E off');
+
+    window.document.dispatchEvent(key('E', { ctrlKey: true, shiftKey: true }));
+    expect(storage.armed).toBe(true);
+    expect(chip().textContent).toBe('W2E on · +15551234567');
+  });
+
+  test('a storage change from another tab updates the chip', () => {
+    for (const fn of listeners) fn({ armed: { newValue: false } }, 'local');
+    expect(chip().textContent).toBe('W2E off');
+    for (const fn of listeners) fn({ armed: { newValue: true } }, 'local');
+    expect(chip().textContent).toBe('W2E on · +15551234567');
+  });
+
+  test('enter is intercepted and the composer becomes a frame', async () => {
+    sent.length = 0;
+    const el = composer();
+    el.textContent = 'hello there';
+    el.dispatchEvent(key('Enter'));
+
+    await Bun.sleep(500);
+    expect(sent[0]?.type).toBe('encrypt');
+    expect(sent[0]?.text).toBe('hello there');
+    expect(sent[0]?.peer).toEqual({ platform: 'whatsapp', handle: '+15551234567', display: '+15551234567' });
+    expect(composer().textContent).toContain('[[w2e:1:');
+  });
+
+  test('while off, enter is left to the platform', async () => {
+    for (const fn of listeners) fn({ armed: { newValue: false } }, 'local');
+    sent.length = 0;
+    const el = composer();
+    el.textContent = 'plain text';
+    const event = key('Enter');
+    el.dispatchEvent(event);
+
+    await Bun.sleep(120);
+    expect(sent.length).toBe(0);
+    expect(event.defaultPrevented).toBe(false);
+    expect(composer().textContent).toBe('plain text');
+    for (const fn of listeners) fn({ armed: { newValue: true } }, 'local');
+  });
+
+  test('the popup can ping the page and switch it', async () => {
+    const ping = await messageToPage({ type: 'ping' });
+    expect(ping.ok).toBe(true);
+    expect(ping.armed).toBe(true);
+    expect(ping.peer.handle).toBe('+15551234567');
+
+    const off = await messageToPage({ type: 'arm', armed: false });
+    expect(off.armed).toBe(false);
+    expect(chip().textContent).toBe('W2E off');
+    expect(await messageToPage({ type: 'ping' })).toMatchObject({ armed: false });
+  });
+});

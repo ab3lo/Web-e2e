@@ -57,6 +57,16 @@ h1 {
   letter-spacing: 0.06em;
 }
 
+.status {
+  margin: 0 0 14px;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.status[data-state="ok"] { color: #2ea043; }
+.status[data-state="bad"] { color: var(--warn); }
+.status[data-state="wait"] { color: var(--muted); }
+
 code {
   display: block;
   margin-bottom: 14px;

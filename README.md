@@ -31,7 +31,18 @@ bun run build
 inside the project, not the project folder itself. Chrome needs `dist/manifest.json` next
 to `dist/content.js` and `dist/sw.js`.
 
-After any code change: `bun run build`, then press Reload on the extension card.
+After any code change: `bun run build`, then press Reload on the extension card **and
+refresh the chat tab**. Chrome does not re-inject content scripts into tabs that are already
+open, so an extension reload alone changes nothing on the page.
+
+### If nothing happens
+
+Open the popup. The **Page** line is the only diagnostic you need:
+
+- `Connected · @alice` — the content script is running in this tab.
+- `Connected · open a 1:1 chat` — running, but no conversation is open.
+- `Not connected — reload this tab` — the script is not injected: reload the tab, and check
+  **Details → Site access** includes the site. No shortcut can work in this state.
 
 ## Use
 

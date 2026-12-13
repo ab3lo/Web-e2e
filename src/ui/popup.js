@@ -2,13 +2,40 @@ const $ = (selector) => document.querySelector(selector);
 const send = (message) => chrome.runtime.sendMessage(message);
 const ARMED_KEY = 'armed';
 
-async function renderArming() {
-  const stored = await chrome.storage.local.get(ARMED_KEY).catch(() => ({}));
-  const on = stored?.[ARMED_KEY] !== false;
+async function activeTab() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab ?? null;
+}
+
+// Proves whether the content script is actually running in the tab in front of you.
+// If this says "not connected", no amount of shortcut pressing will work.
+async function renderConnection() {
+  const line = $('#connection');
+  try {
+    const tab = await activeTab();
+    const reply = await chrome.tabs.sendMessage(tab.id, { type: 'ping' });
+    if (!reply?.ok) throw new Error('no reply');
+    line.dataset.state = 'ok';
+    line.textContent = reply.peer
+      ? `Connected · ${reply.peer.handle}`
+      : 'Connected · open a 1:1 chat';
+    if (typeof reply.armed === 'boolean') showArmed(reply.armed);
+  } catch {
+    line.dataset.state = 'bad';
+    line.textContent = 'Not connected — reload this tab';
+  }
+}
+
+function showArmed(on) {
   const button = $('#arming');
   button.dataset.on = String(on);
   button.setAttribute('aria-pressed', String(on));
   button.querySelector('.state').textContent = on ? 'On' : 'Off';
+}
+
+async function renderArming() {
+  const stored = await chrome.storage.local.get(ARMED_KEY).catch(() => ({}));
+  showArmed(stored?.[ARMED_KEY] !== false);
 }
 
 async function render() {
@@ -54,8 +81,16 @@ async function render() {
 
 $('#arming').addEventListener('click', async () => {
   const stored = await chrome.storage.local.get(ARMED_KEY).catch(() => ({}));
-  await chrome.storage.local.set({ [ARMED_KEY]: stored?.[ARMED_KEY] === false });
-  await renderArming();
+  const next = stored?.[ARMED_KEY] === false;
+  await chrome.storage.local.set({ [ARMED_KEY]: next });
+  showArmed(next);
+  // Push it to the open tab without waiting for the storage event.
+  try {
+    const tab = await activeTab();
+    await chrome.tabs.sendMessage(tab.id, { type: 'arm', armed: next });
+  } catch {
+    // The page will pick it up on its next load.
+  }
 });
 
 $('#wipe').addEventListener('click', async () => {
@@ -64,5 +99,10 @@ $('#wipe').addEventListener('click', async () => {
   await render();
 });
 
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[ARMED_KEY]) showArmed(changes[ARMED_KEY].newValue !== false);
+});
+
 renderArming();
+renderConnection();
 render();

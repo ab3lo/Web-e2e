@@ -11,5 +11,8 @@
   },
   "dependencies": {
     "@privacyresearch/libsignal-protocol-typescript": "^0.0.16"
+  },
+  "devDependencies": {
+    "happy-dom": "^21.0.4"
   }
 }

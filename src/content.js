@@ -373,6 +373,20 @@ function start() {
     }, 150);
   }).observe(document.documentElement, { childList: true, subtree: true });
 
+  // The popup pings the page to prove the content script is alive in this tab.
+  chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message?.type === 'ping') {
+      respond({ ok: true, armed, peer: peerNow(), host: adapter.host });
+      return false;
+    }
+    if (message?.type === 'arm') {
+      setArmed(message.armed);
+      respond({ ok: true, armed });
+      return false;
+    }
+    return false;
+  });
+
   // Toggle first, so it works regardless of what has focus in the page.
   document.addEventListener('keydown', (event) => {
     if (event.key?.toLowerCase() !== 'e' || event.altKey || !(event.ctrlKey || event.metaKey) || !event.shiftKey) return;
