@@ -46,7 +46,9 @@ async function injectOpenTabs() {
 
 async function toggleArmed() {
   const now = Date.now();
-  if (now - lastToggle < 300) return; // command and page both report the same keypress
+  // A single keystroke can be reported by both the command and the page, always
+  // within a few milliseconds. Keep the window short so a fast second press counts.
+  if (now - lastToggle < 80) return;
   lastToggle = now;
   try {
     await chrome.storage.local.set({ [ARMED_KEY]: !(await armedState()) });

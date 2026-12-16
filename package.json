@@ -7,13 +7,15 @@
   "scripts": {
     "build": "bun run build.js",
     "watch": "bun run build.js --watch",
-    "test": "bun test"
+    "test": "bun test",
+    "e2e": "bun test/e2e/browser.mjs"
   },
   "dependencies": {
     "@privacyresearch/libsignal-protocol-typescript": "^0.0.16"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.9",
-    "happy-dom": "^21.0.4"
+    "happy-dom": "^21.0.4",
+    "playwright": "1.66.0"
   }
 }

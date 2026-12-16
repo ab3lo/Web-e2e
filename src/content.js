@@ -352,7 +352,9 @@ function start() {
 
   async function handleText(node) {
     const parent = node.parentElement;
-    if (!parent || parent.closest('[data-w2e]')) return;
+    // The composer lives inside the chat root. Frames written there are our own
+    // outbound messages; treating them as incoming rewrites them before send.
+    if (!parent || parent.closest('[data-w2e]') || parent.closest('input, textarea, [contenteditable]')) return;
     const raw = node.nodeValue ?? '';
     if (!raw.includes('[[w2e:1:') || !isFrame(raw)) return;
 

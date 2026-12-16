@@ -185,6 +185,17 @@ describe('content script on whatsapp', () => {
     composer().textContent = '';
   });
 
+  test('an outbound frame written to the composer is not rewritten as incoming', async () => {
+    sent.length = 0;
+    setArmed(true);
+    const frame = '[[w2e:1:QUJDREVGRw]]';
+    composer().textContent = frame;
+    await Bun.sleep(250); // let the mutation observer flush
+    expect(composer().textContent).toBe(frame);
+    expect(sent.some((m) => m.type === 'frame')).toBe(false);
+    composer().textContent = '';
+  });
+
   test('the popup can ping the page and switch it', async () => {
     const ping = await messageToPage({ type: 'ping' });
     expect(ping.ok).toBe(true);

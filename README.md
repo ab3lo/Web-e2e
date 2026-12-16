@@ -125,8 +125,15 @@ you type ──► content script ──► service worker ──► [[w2e:1:…
 
 ```sh
 bun test          # wire format, storage, service worker, content script
+bun run e2e       # real Brave/Chromium: loads dist/ and drives a fake WhatsApp page
 bun run build     # -> dist/
 ```
+
+`bun run e2e` needs a Chromium-family browser (set `BROWSER_PATH` if it is not in a
+standard location), an X display (or run it under `xvfb-run`), and Playwright installed.
+It verifies the service worker boots, the content script attaches, the shortcut toggles,
+both handshake directions, encryption, and that a simulated peer decrypts the captured
+frames with Signal.
 
 Layout: `src/shared.js` (wire format, identity parsing), `src/store.js` (IndexedDB +
 Signal store), `src/sw.js` (keys, sessions, handshake), `src/content.js` (adapters and DOM),
