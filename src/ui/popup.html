@@ -7,28 +7,74 @@
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <header>
-    <span class="dot" aria-hidden="true"></span>
-    <h1>Web-e2e</h1>
-  </header>
+  <main class="shell">
+    <header class="top">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l7 3v5c0 4.4-2.9 7.4-7 9-4.1-1.6-7-4.6-7-9V6l7-3z"/>
+          <path d="M9 12l2 2 4-4"/>
+        </svg>
+      </span>
+      <div class="brand">
+        <h1>Web-e2e</h1>
+        <p class="tagline">Encrypted chat, right where you already talk</p>
+      </div>
+    </header>
 
-  <p class="label">Page</p>
-  <p id="connection" class="status" data-state="wait">Checking…</p>
-  <button id="inject" type="button" hidden>Inject into this tab</button>
+    <section class="card page-card" aria-labelledby="page-label">
+      <div class="card-head">
+        <span class="label" id="page-label">This page</span>
+        <span id="page-dot" class="status-dot" data-state="wait" aria-hidden="true"></span>
+      </div>
+      <p id="connection" class="status" data-state="wait">Checking…</p>
+      <button id="inject" class="btn btn-ghost btn-sm" type="button" hidden>Inject into this tab</button>
+    </section>
 
-  <p class="label">Encryption</p>
-  <button id="arming" class="toggle" type="button" aria-pressed="true">
-    <span class="state">On</span>
-    <span class="hint" id="shortcut">Ctrl+Shift+E</span>
-  </button>
+    <section class="card" aria-label="Encryption">
+      <div class="switch-row">
+        <div>
+          <span class="label">Encryption</span>
+          <p class="subtle" id="arming-help">Sends are encrypted when on</p>
+        </div>
+        <button id="arming" class="switch" type="button" aria-pressed="true">
+          <span class="state">On</span>
+          <span class="track" aria-hidden="true"><span class="thumb"></span></span>
+        </button>
+      </div>
+      <div class="shortcut-row">
+        <span class="subtle">Toggle shortcut</span>
+        <span id="shortcut" class="kbd">Ctrl+Shift+E</span>
+      </div>
+    </section>
 
-  <p class="label">Your identity</p>
-  <code id="fingerprint">…</code>
+    <section class="card" aria-label="Your identity">
+      <div class="card-head">
+        <span class="label">Your identity</span>
+        <button id="copy" class="icon-btn" type="button" title="Copy fingerprint" aria-label="Copy fingerprint">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="11" height="11" rx="2"/>
+            <path d="M5 15V6a2 2 0 012-2h9"/>
+          </svg>
+        </button>
+      </div>
+      <code id="fingerprint" class="fingerprint">…</code>
+    </section>
 
-  <p class="label">Peers</p>
-  <ul id="peers"><li class="empty">No peers yet.</li></ul>
+    <section class="card" aria-label="Contacts">
+      <div class="card-head">
+        <span class="label">Contacts</span>
+        <span id="peer-count" class="count">0</span>
+      </div>
+      <ul id="peers" class="peers">
+        <li class="empty">No contacts yet. Send a message to start a secure chat.</li>
+      </ul>
+    </section>
 
-  <button id="wipe" type="button">Wipe keys</button>
+    <footer class="foot">
+      <span class="foot-note">Keys stay on this device</span>
+      <button id="wipe" class="link-danger" type="button">Wipe keys</button>
+    </footer>
+  </main>
   <script src="popup.js"></script>
 </body>
 </html>

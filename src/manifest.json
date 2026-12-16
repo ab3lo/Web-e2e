@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Web-e2e",
-  "version": "0.1.0",
-  "description": "Signal-protocol encryption for WhatsApp Web and Instagram DMs.",
+  "version": "0.2.0",
+  "description": "Private end-to-end encryption for WhatsApp Web and Instagram DMs.",
   "permissions": ["unlimitedStorage", "storage", "scripting"],
   "host_permissions": [
     "https://web.whatsapp.com/*",

@@ -54,6 +54,7 @@ export const all = (store) => run(store, 'readonly', (s) => s.getAll());
 export const del = (store, key) => run(store, 'readwrite', (s) => s.delete(key));
 
 export async function clearAll() {
+  writesSincePrune = 0;
   await Promise.all(Object.keys(STORES).map((store) => run(store, 'readwrite', (s) => s.clear())));
 }
 

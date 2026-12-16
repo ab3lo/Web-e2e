@@ -7,17 +7,38 @@ async function activeTab() {
   return tab ?? null;
 }
 
+const TARGET_URL = /^https:\/\/(web\.whatsapp\.com|www\.instagram\.com)\//;
+
+async function pingTab(tab) {
+  const reply = await chrome.tabs.sendMessage(tab.id, { type: 'ping' });
+  if (!reply?.ok) throw new Error('no reply');
+  return reply;
+}
+
 // Proves whether the content script is actually running in the tab in front of you.
-// If this says "not connected", no amount of shortcut pressing will work.
+// If it is missing on a supported chat tab, inject it once automatically.
 async function renderConnection() {
   const line = $('#connection');
+  const dot = $('#page-dot');
   const inject = $('#inject');
   let tab;
   try {
     tab = await activeTab();
-    const reply = await chrome.tabs.sendMessage(tab.id, { type: 'ping' });
-    if (!reply?.ok) throw new Error('no reply');
+    let reply;
+    try {
+      reply = await pingTab(tab);
+    } catch (first) {
+      if (!tab?.id || !TARGET_URL.test(tab.url ?? '')) throw first;
+      try {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        reply = await pingTab(tab);
+      } catch {
+        throw first;
+      }
+    }
     line.dataset.state = 'ok';
+    if (dot) dot.dataset.state = 'ok';
     line.textContent = reply.peer
       ? `Connected · ${reply.peer.handle}`
       : 'Connected · open a 1:1 chat';
@@ -25,6 +46,7 @@ async function renderConnection() {
     if (typeof reply.armed === 'boolean') showArmed(reply.armed);
   } catch {
     line.dataset.state = 'bad';
+    if (dot) dot.dataset.state = 'bad';
     const where = tab?.url ? new URL(tab.url).host : 'no tab';
     line.textContent = `Not connected · ${where}`;
     inject.hidden = !tab?.id;
@@ -36,6 +58,8 @@ function showArmed(on) {
   button.dataset.on = String(on);
   button.setAttribute('aria-pressed', String(on));
   button.querySelector('.state').textContent = on ? 'On' : 'Off';
+  const help = $('#arming-help');
+  if (help) help.textContent = on ? 'Sends are encrypted when on' : 'Messages send as plain text';
 }
 
 // A suggested key can be refused by the browser; show what is actually bound.
@@ -74,27 +98,42 @@ async function render() {
   $('#fingerprint').textContent = status.fingerprint ?? 'not initialized';
 
   const list = $('#peers');
+  const count = $('#peer-count');
+  if (count) count.textContent = String(status.peers.length);
   list.replaceChildren();
   if (status.peers.length === 0) {
     const item = document.createElement('li');
     item.className = 'empty';
-    item.textContent = 'No peers yet. Send a message to start a handshake.';
+    item.textContent = 'No contacts yet. Send a message to start a secure chat.';
     list.append(item);
     return;
   }
 
   for (const peer of status.peers) {
     const item = document.createElement('li');
+    item.className = 'peer';
+
+    const top = document.createElement('div');
+    top.className = 'peer-top';
     const who = document.createElement('b');
+    who.className = 'peer-name';
     who.textContent = peer.handle;
-    const meta = document.createElement('span');
-    meta.textContent = `${peer.platform} · ${peer.fingerprint ?? 'invite pending'}`;
-    item.append(who, meta);
-    if (peer.keyChanged) {
-      const warn = document.createElement('em');
-      warn.textContent = 'key changed — wipe to reset';
-      item.append(warn);
-    }
+    const state = document.createElement('span');
+    state.className = 'peer-state';
+    state.textContent = peer.fingerprint ? 'Synced' : 'Waiting';
+    top.append(who, state);
+
+    const meta = document.createElement('div');
+    meta.className = 'peer-meta';
+    const platform = document.createElement('span');
+    platform.className = 'platform';
+    platform.textContent = peer.platform;
+    const print = document.createElement('span');
+    print.className = 'peer-fp';
+    print.textContent = peer.fingerprint ?? 'handshake pending — just send a message';
+    meta.append(platform, print);
+
+    item.append(top, meta);
     list.append(item);
   }
 }
@@ -107,7 +146,9 @@ $('#inject').addEventListener('click', async () => {
     // content.js guards against attaching twice, so this is safe to run anytime.
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
   } catch (error) {
-    $('#connection').textContent = `Refused · ${error?.message ?? 'injection failed'}`;
+    const line = $('#connection');
+    line.dataset.state = 'bad';
+    line.textContent = `Refused · ${error?.message ?? 'injection failed'}`;
     return;
   }
   await renderConnection();
@@ -127,8 +168,28 @@ $('#arming').addEventListener('click', async () => {
   }
 });
 
+const copy = $('#copy');
+if (copy) {
+  copy.addEventListener('click', async () => {
+    const value = $('#fingerprint').textContent;
+    if (!value || value === '…') return;
+    try {
+      await navigator.clipboard.writeText(value);
+      copy.title = 'Copied';
+      copy.dataset.copied = 'true';
+      setTimeout(() => { copy.title = 'Copy fingerprint'; copy.dataset.copied = 'false'; }, 1400);
+    } catch {
+      copy.title = 'Copy failed';
+    }
+  });
+}
+
 $('#wipe').addEventListener('click', async () => {
-  if (!confirm('Delete all Web-e2e keys, sessions and cached messages?')) return;
+  const ok = confirm(
+    'Delete your Web-e2e identity, sessions and cached messages? '
+    + 'Contacts will re-sync automatically when you next message them.',
+  );
+  if (!ok) return;
   await send({ type: 'wipe' });
   await render();
 });

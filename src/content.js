@@ -1,6 +1,6 @@
 // Content script: finds the peer and composer, sends ciphertext, rewrites ciphertext.
 // Contains no keys and no crypto.
-import { decode, igHandle, isFrame, waHandle } from './shared.js';
+import { igHandle, isFrame, waHandle } from './shared.js';
 
 const WA_ROOT = '#main, [data-testid="conversation-panel-wrapper"]';
 
@@ -173,11 +173,55 @@ function start() {
     }
   }
 
+  // Page chrome styling lives in one small style sheet so the chip and toast stay
+  // crisp against both light and dark chat themes.
+  if (!document.getElementById('w2e-style')) {
+    const style = document.createElement('style');
+    style.id = 'w2e-style';
+    style.textContent = `
+      #w2e-pill {
+        position: fixed; left: 14px; bottom: 14px; z-index: 2147483647;
+        display: inline-flex; align-items: center; gap: 7px;
+        padding: 7px 12px 7px 10px; border-radius: 999px;
+        background: rgba(17, 20, 24, 0.9); color: #4ade80;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 6px 22px rgba(0, 0, 0, 0.28);
+        backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+        font: 500 12px/1 system-ui, -apple-system, sans-serif;
+        letter-spacing: 0.01em; cursor: pointer; user-select: none;
+        transition: transform 120ms ease, border-color 120ms ease, background 120ms ease;
+      }
+      #w2e-pill::before {
+        content: ''; width: 7px; height: 7px; border-radius: 50%;
+        background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 22%, transparent);
+      }
+      #w2e-pill:hover {
+        transform: translateY(-1px); border-color: rgba(255, 255, 255, 0.28);
+        background: rgba(17, 20, 24, 0.96);
+      }
+      #w2e-toast {
+        position: fixed; right: 18px; bottom: 18px; z-index: 2147483647;
+        max-width: min(360px, calc(100vw - 36px));
+        background: rgba(17, 20, 24, 0.96); color: #f3f4f6;
+        border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 12px;
+        box-shadow: 0 12px 34px rgba(0, 0, 0, 0.38);
+        backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+        padding: 11px 14px; animation: w2e-rise 160ms ease-out;
+      }
+      @keyframes w2e-rise {
+        from { opacity: 0; transform: translateY(6px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+    `;
+    (document.head ?? document.documentElement).append(style);
+  }
+
   // Persistent state chip. Also a control: clicking it toggles, same as the shortcut.
   const pill = document.createElement('div');
-  pill.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;cursor:pointer;'
-    + 'background:#111;color:#4ade80;font:12px system-ui,sans-serif;padding:6px 10px;'
-    + 'border-radius:6px;opacity:.9;user-select:none';
+  pill.id = 'w2e-pill';
+  pill.setAttribute('role', 'button');
+  pill.setAttribute('tabindex', '0');
   (document.body ?? document.documentElement).append(pill);
 
   function toggle() {
@@ -193,7 +237,7 @@ function start() {
     const peer = peerNow();
     const label = peer ? (peer.handle.length > 16 ? `${peer.handle.slice(0, 15)}…` : peer.handle) : null;
     const text = armed ? `W2E on${label ? ` · ${label}` : ''}` : 'W2E off';
-    const color = !armed ? '#9ca3af' : (peer ? '#4ade80' : '#fbbf24');
+    const color = !armed ? '#a1a1aa' : (peer ? '#4ade80' : '#fbbf24');
     const title = armed
       ? (peer
         ? `Encrypting to ${peer.handle}. Ctrl+Shift+E or click to turn off.`
@@ -212,6 +256,12 @@ function start() {
     event.stopPropagation();
     toggle();
   });
+  pill.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggle();
+  });
   armedWatchers.add(renderState);
   renderState();
   setInterval(renderState, 2000);
@@ -221,9 +271,7 @@ function start() {
     if (!toast) {
       toast = document.createElement('div');
       toast.id = 'w2e-toast';
-      toast.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;max-width:340px;'
-        + 'background:#111;color:#eee;font:13px/1.4 system-ui,sans-serif;padding:10px 14px;'
-        + 'border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.45)';
+      toast.setAttribute('role', 'status');
       (document.body ?? document.documentElement).append(toast);
     }
     toast.textContent = message;
@@ -268,7 +316,9 @@ function start() {
   // Returns true only if the frame actually left the composer, so the caller can put
   // the user's original words back instead of losing them.
   async function deliver(frame, { restore = false } = {}) {
-    if (delivering) return false;
+    // Serialize deliveries: a handshake reply arriving while the previous send is
+    // still settling waits its turn instead of being dropped.
+    while (delivering) await sleep(40);
     const el = composer();
     if (!el) return false;
     delivering = true;
@@ -362,7 +412,6 @@ function start() {
     if (!peer) return;
 
     const frame = raw.trim();
-    const handshake = decode(frame)?.payload?.t === 'inv';
     let result;
     try {
       result = await ask({ type: 'frame', peer, frame });
@@ -375,12 +424,21 @@ function start() {
 
     parent.dataset.w2e = '1';
 
-    if (result.ok && typeof result.text === 'string') rewrite(node, result.text);
-    else if (result.ok && result.handshake) rewrite(node, '🔐 Web-e2e handshake');
+    if (result.ok && typeof result.text === 'string') {
+      rewrite(node, result.text);
+    } else if (result.ok && result.handshake) {
+      rewrite(node, '🔐 Web-e2e handshake');
+    } else if (result.code === 'decrypt-failed' || result.code === 'no-bundle') {
+      rewrite(node, result.resync
+        ? '🔐 Web-e2e — refreshing secure channel'
+        : '🔐 Web-e2e — cannot decrypt this message');
+    }
 
-    // Only handshake while armed: an off state means this extension emits nothing.
-    if (result.ok && result.reply && handshake && armed) {
-      const sent = await deliver(result.reply, { restore: true });
+    // Handshake replies and automatic key refresh frames are emitted only while
+    // armed; an off state means this extension sends nothing on the user's behalf.
+    const outbound = result.reply ?? result.resync;
+    if (outbound && armed) {
+      const sent = await deliver(outbound, { restore: true });
       if (sent) await ask({ type: 'delivered', peer }).catch(() => {});
     }
   }

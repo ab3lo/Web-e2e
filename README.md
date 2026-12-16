@@ -11,8 +11,9 @@ and decrypted in your friend's browser. What the platform stores is opaque.
 > not hide metadata (who, when, how often), and it does not protect against malware, a
 > compromised browser profile, or the platform's own page scripts, which can read the
 > composer before it is encrypted. First contact is trust-on-first-use: because keys are
-> exchanged through the chat, a platform that substitutes keys cannot be detected. The
-> popup shows fingerprints so you can compare them out of band.
+> exchanged through the chat, a platform that substitutes keys cannot be detected, and a
+> changed key is re-pinned automatically so the chat keeps working. The popup shows
+> fingerprints so you can compare them out of band.
 
 ## Requirements
 
@@ -37,13 +38,13 @@ open, so an extension reload alone changes nothing on the page.
 
 ### If nothing happens
 
-Open the popup. The **Page** line is the only diagnostic you need:
+Open the popup and look at the **This page** card — it is the only diagnostic you need:
 
 - `Connected · @alice` — the content script is running in this tab.
 - `Connected · open a 1:1 chat` — running, but no conversation is open.
 - `Not connected · web.whatsapp.com` — the URL is right but the script was never injected.
-  Reload the tab; if that does not help, press **Inject into this tab** in the popup. It runs
-  `content.js` through `chrome.scripting` and is safe to press repeatedly.
+  The popup attempts automatic injection; if a tab still refuses, press **Inject into
+  this tab** or reload the tab.
 - `Not connected · chrome` — the popup is looking at a browser page, not a chat tab.
 
 ## Use
@@ -66,6 +67,12 @@ injected; the popup shows whatever key is actually bound, and it can be rebound 
 `chrome://extensions/shortcuts`. The state is shared across tabs and survives reloads, so
 "off" means off everywhere until you turn it back on.
 
+Click the toolbar icon for the panel: page connection, an encryption switch, your
+fingerprint (click to copy), contacts with their fingerprints and sync state, and the live
+shortcut. If the page was open before the extension was installed or reloaded, the panel
+attaches the content script automatically; the manual button is only a fallback for
+browser-restricted tabs.
+
 ### Turning encryption off
 
 With the chip grey, the content script stops intercepting Enter and the send button
@@ -87,10 +94,30 @@ Press send again and the message is encrypted. No server, no account, no code to
 If they do not have the extension, the invite sits in the chat as an opaque frame and
 nothing else happens. Nothing is ever sent in plaintext.
 
-### Changed keys
+### Self-healing keys
 
-If a friend's key changes (reinstall, new browser profile), Web-e2e refuses to encrypt and
-marks the peer in the popup. Wipe keys to start over — it never silently trusts a new key.
+Nothing here needs a manual reset. The extension notices when a channel is out of sync
+and repairs it in the background:
+
+- **Unrecognized session or unreadable frame** — the affected bubble is marked as
+  refreshing and the extension initiates a fresh handshake on its own. Ratchet keys are
+  rebuilt from a new invite; once the peer answers, send the message again. (The one
+  message that failed to decrypt cannot be recovered — Signal deletes used message keys.)
+- **Corrupt ratchet on send** — the session is dropped, rebuilt from the stored bundle,
+  and the message is encrypted on the same send. If the bundle itself is unusable, the
+  extension forgets it and sends a fresh invite automatically.
+- **Friend reinstalled or changed keys** — the new invite is accepted and re-pinned
+  automatically, and your invite is sent back so both sides start fresh.
+- **Lost or damaged local keys** — the identity is regenerated automatically and contacts
+  re-sync on the next message.
+
+Automatic re-handshakes are rate-limited per contact so a chat backlog of old frames
+cannot fire a burst of invites. **Wipe keys** remains available as a full local reset; it
+regenerates a new identity and contacts re-sync automatically on the next message.
+
+Because identity changes are re-pinned automatically, a changed fingerprint is not a
+blocking warning. The popup still shows fingerprints so you can compare them out of band
+if you want to verify a contact.
 
 ## How it works
 
@@ -117,7 +144,8 @@ you type ──► content script ──► service worker ──► [[w2e:1:…
   keys are single-use. **Wipe keys** clears everything, including that cache.
 - One browser profile is one device. There is no multi-device identity.
 - Messages longer than the platform's safe size are refused rather than split.
-- Losing extension storage means losing the ability to decrypt older messages.
+- Losing extension storage means you cannot decrypt older messages; the identity is
+  regenerated and new conversations self-heal on the next message.
 - Platforms change their DOM; when they do, encryption stops rather than falling back to
   plaintext. Failure is always closed.
 

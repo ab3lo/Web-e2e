@@ -10,7 +10,7 @@ ciphertext; decryption happens in the user's service worker.
 | Storage | IndexedDB, four object stores | Persistent and durable per write. SQLite in an extension means a 1.2 MB WASM build, a CSP waiver and snapshot choreography for a few hundred rows. |
 | Crypto | Signal X3DH + double ratchet, signed prekey only | Forward secrecy without one-time prekeys, which would need a distribution server. |
 | Key custody | Service worker only | Content scripts and pages never receive key material. |
-| UI | In-place rewrite | Matches how the chat is used. Plaintext transits the page inside the composer. |
+| UI | In-place rewrite + compact popup | Matches how the chat is used. The popup shows page status, encryption switch, fingerprint, contacts, and shortcut. Plaintext transits the page inside the composer. |
 | Exchange | In-band invite frame | No backend, no account, no setup. |
 | Trust | TOFU, no verification UI | First contact can be substituted by the platform. See the README. |
 | Arming | `Ctrl+Shift+E`, persisted in `chrome.storage.local` | Off must mean the page behaves exactly as if the extension were absent. |
@@ -19,8 +19,8 @@ ciphertext; decryption happens in the user's service worker.
 ## Storage
 
 ```
-meta      { identity, "sent:<peer>" }        // one identity record, handshake flags
-peers     key -> { platform, handle, ik, bundle, keyChanged }
+meta      { identity, "sent:<peer>", "replied:<peer>", "heal:<peer>" }
+peers     key -> { platform, handle, ik, bundle, invId, rekeyedAt }
 sessions  address -> serialized SessionRecord
 cache     frame id -> { peer, text }          // single-use Signal keys need this
 chrome.storage.local  { armed: boolean }      // content script only, default true
@@ -28,6 +28,9 @@ chrome.storage.local  { armed: boolean }      // content script only, default tr
 
 `armed` lives outside the database because it is UI state, not protocol state: the content
 script reads it at startup, watches it for cross-tab changes, and the popup writes it.
+`sent:<peer>` is written only once an invite frame has actually left the composer;
+`replied:<peer>` remembers the peer invite id we answered so re-rendered frames cannot
+double-reply; `heal:<peer>` throttles automatic re-handshakes.
 
 `saveIdentity` is intentionally a no-op: libsignal passes `name.deviceId` and cannot parse
 a name containing dots back out, which Instagram handles do. Identity is recorded when an
@@ -45,17 +48,37 @@ point.
 `ty` is stored verbatim from libsignal: `3` prekey, `1` whisper. No chunking: a frame that
 exceeds the platform limit is refused, not truncated (WhatsApp 4000, Instagram 800).
 
-## Handshake
+## Handshake and self-healing
 
-1. John sends to a peer with no bundle. The worker creates a peer row, flags
-   `sent:<peer>`, returns an invite, and the content script sends it. The draft is restored.
-2. Alice's worker validates the signature, stores John's bundle, establishes the session,
+1. John sends to a peer with no bundle. The worker creates a peer row, returns an invite,
+   and the content script sends it. The draft is restored.
+2. Alice's worker validates the invite, stores John's bundle, establishes the session,
    and — only if she has not sent him an invite — replies with hers.
 3. John's worker stores her bundle and establishes. Press send again; it is encrypted.
 
-Invites from ourselves are ignored by comparing the identity key. Re-rendered invite
-bubbles cannot re-handshake because the reply flag is checked first and `establish` skips
-`processPreKey` when a session is already open.
+Invites from ourselves are ignored by comparing the identity key. Each invite has a fresh
+id; a changed invite id means the peer rebuilt its side, so the stored session is dropped
+and re-established from the new bundle. Re-rendered old invites keep the same id and are
+no-ops. Per-peer operations are serialized in the worker so an invite and a delivery
+confirmation cannot race the handshake markers.
+
+Self-healing paths:
+
+- **Changed peer identity** — re-pin automatically, clear the old session/markers, and
+  answer with our invite.
+- **Unknown peer or undecryptable frame** — rate-limited automatic re-handshake (one
+  invite per peer per cooldown); the worker drops the stale ratchet and emits a fresh
+  invite, and the content script sends it when armed.
+- **Corrupt ratchet on send** — reset the session, rebuild from the stored bundle and
+  retry the encryption once; if that fails, forget the bundle and invite again.
+- **Missing or damaged local identity** — regenerate the identity from scratch.
+
+## Failure policy
+
+Closed for plaintext: unknown peer, unparseable frame, over-long message — no plaintext
+fallback is ever sent. Recovery is automatic and per-peer: re-handshake and rebuild keys
+rather than asking the user to wipe. The message that failed to decrypt stays unreadable
+because Signal message keys are single-use; subsequent messages recover.
 
 ## Files
 
@@ -69,11 +92,6 @@ src/content.js          both adapters, composer hooks, observer, rewrite
 src/ui/                 popup: fingerprint, peers, wipe
 test/shared.test.js     codec and identity parsing
 ```
-
-## Failure policy
-
-Closed. Unknown peer, group thread, changed key, unparseable frame, over-long message: no
-send, no plaintext fallback. The only recovery for a changed key is a wipe.
 
 ## Not in v1
 

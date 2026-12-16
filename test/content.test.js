@@ -2,12 +2,14 @@
 // repeatedly failed in the browser, so it gets asserted rather than reasoned about.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
+import { encode } from '../src/shared.js';
 
 const sent = [];
 const storage = {};
 const listeners = [];
 const messageListeners = [];
 const wire = []; // exactly what the platform was handed, frame or plaintext
+let frameReply = { ok: true };
 
 const window = new Window({ url: 'https://web.whatsapp.com/' });
 window.document.body.innerHTML = `
@@ -46,6 +48,7 @@ globalThis.chrome = {
     sendMessage: async (message) => {
       sent.push(message);
       if (message.type === 'encrypt') return { ok: true, mode: 'send', frame: '[[w2e:1:PAYLOAD]]' };
+      if (message.type === 'frame') return frameReply;
       if (message.type === 'toggle') {
         // Stands in for the worker, which owns the flag and writes it to storage.
         storage.armed = storage.armed === false;
@@ -193,6 +196,29 @@ describe('content script on whatsapp', () => {
     await Bun.sleep(250); // let the mutation observer flush
     expect(composer().textContent).toBe(frame);
     expect(sent.some((m) => m.type === 'frame')).toBe(false);
+    composer().textContent = '';
+  });
+
+  test('a broken incoming frame refreshes the channel on its own', async () => {
+    sent.length = 0;
+    wire.length = 0;
+    setArmed(true);
+    frameReply = {
+      ok: false,
+      code: 'decrypt-failed',
+      resync: encode({ t: 'inv', v: 1, id: 'resync01' }),
+    };
+    const bubble = window.document.createElement('div');
+    bubble.textContent = encode({ t: 'msg', id: 'cccc0000', ty: 1, b: 'AQID' });
+    window.document.querySelector('#main').append(bubble);
+
+    await Bun.sleep(600);
+
+    expect(bubble.textContent).toContain('refreshing secure channel');
+    expect(wire.some((text) => text.startsWith('[[w2e:1:'))).toBe(true);
+    expect(sent.some((m) => m.type === 'delivered')).toBe(true);
+    bubble.remove();
+    frameReply = { ok: true };
     composer().textContent = '';
   });
 

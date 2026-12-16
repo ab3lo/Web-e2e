@@ -290,6 +290,31 @@ try {
   check('peer B decrypts the message with Signal', plainB === 'hello friend', String(plainB));
   check('peer B outgoing bubble is shown decrypted in place', await bubbleDecrypted('hello friend'));
 
+  // --- flow 3: peer reinstalls (new key) and the channel self-heals ---------
+  // No wipe, no reset: our extension auto-repins and answers with its invite.
+  const peerB2 = await makePeer(peerB.handle);
+  const beforeRekey = (await sent()).length;
+  await injectBubble(peerB2.invite);
+  await page.waitForFunction((n) => window.__sent.length === n, beforeRekey + 1, { timeout: 6000 }).catch(() => {});
+  outbox = await sent();
+  const rekeyReply = decode(outbox[beforeRekey] ?? '');
+  check('a changed peer key is answered automatically with our invite',
+    rekeyReply?.payload?.t === 'inv', outbox[beforeRekey]?.slice(0, 40));
+  await Bun.sleep(500); // let the automatic reply finish leaving the composer
+
+  await page.evaluate(() => { document.querySelector('[contenteditable="true"]').textContent = ''; });
+  await composer.click();
+  await page.keyboard.type('after reinstall');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((n) => window.__sent.length === n, beforeRekey + 2, { timeout: 10000 }).catch(() => {});
+  outbox = await sent();
+  const rekeyMsg = decode(outbox[beforeRekey + 1] ?? '');
+  check('the next send after rekey goes out encrypted', rekeyMsg?.payload?.t === 'msg', outbox[beforeRekey + 1]?.slice(0, 40));
+  let plainB2 = null;
+  try { plainB2 = await peerB2.decrypt(rekeyMsg.payload); } catch (error) { plainB2 = `ERROR: ${error?.message ?? error}`; }
+  check('the reinstalled peer decrypts the healed channel', plainB2 === 'after reinstall', String(plainB2));
+  check('healed outgoing bubble is shown decrypted in place', await bubbleDecrypted('after reinstall'));
+
   // --- popup shows the page as connected, with fingerprint and peer --------
   await page.bringToFront();
   const popupUrl = `chrome-extension://${extensionId}/ui/popup.html`;
