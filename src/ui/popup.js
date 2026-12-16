@@ -7,7 +7,26 @@ async function activeTab() {
   return tab ?? null;
 }
 
-const TARGET_URL = /^https:\/\/(web\.whatsapp\.com|www\.instagram\.com)\//;
+const TARGET_URL = /^https:\/\/(web\.whatsapp\.com|www\.instagram\.com|www\.messenger\.com|www\.facebook\.com|web\.telegram\.org|x\.com|twitter\.com)\//;
+
+const PLATFORM_NAMES = {
+  whatsapp: 'WhatsApp', instagram: 'Instagram', messenger: 'Messenger',
+  telegram: 'Telegram', x: 'X',
+};
+
+function contextLine(context) {
+  if (!context) return 'Context unavailable';
+  const app = PLATFORM_NAMES[context.platform] ?? 'Supported site';
+  if (context.kind === 'dm') {
+    const thread = context.handle?.startsWith('thread:') ? `thread ${context.id.slice(0, 8)}${context.id.length > 8 ? '…' : ''}` : null;
+    return `${context.label ?? `${app} DM`}${thread ? ` · ${thread}` : ''}`;
+  }
+  if (context.kind === 'group') return `${app} group chat — not encrypted`;
+  if (context.kind === 'inbox') return `${app} inbox — open a direct message`;
+  if (context.kind === 'chat') return `${context.label ?? `${app} chat`} — open a conversation`;
+  if (context.kind === 'unsupported') return 'Not a supported chat site';
+  return context.label ?? `${app} · no direct message open`;
+}
 
 async function pingTab(tab) {
   const reply = await chrome.tabs.sendMessage(tab.id, { type: 'ping' });
@@ -40,8 +59,15 @@ async function renderConnection() {
     line.dataset.state = 'ok';
     if (dot) dot.dataset.state = 'ok';
     line.textContent = reply.peer
-      ? `Connected · ${reply.peer.handle}`
-      : 'Connected · open a 1:1 chat';
+      ? `Connected · ${reply.peer.display ?? reply.peer.handle}`
+      : reply.context?.kind === 'group'
+        ? 'Connected · group chat'
+        : reply.context?.kind === 'inbox'
+          ? 'Connected · direct inbox'
+          : 'Connected · open a 1:1 chat';
+    const context = $('#page-context');
+    if (context) context.textContent = contextLine(reply.context);
+    context?.setAttribute('title', context.textContent);
     inject.hidden = true;
     if (typeof reply.armed === 'boolean') showArmed(reply.armed);
   } catch {
@@ -49,6 +75,8 @@ async function renderConnection() {
     if (dot) dot.dataset.state = 'bad';
     const where = tab?.url ? new URL(tab.url).host : 'no tab';
     line.textContent = `Not connected · ${where}`;
+    const context = $('#page-context');
+    if (context) context.textContent = 'The content script is not attached to this tab yet.';
     inject.hidden = !tab?.id;
   }
 }
@@ -117,7 +145,8 @@ async function render() {
     top.className = 'peer-top';
     const who = document.createElement('b');
     who.className = 'peer-name';
-    who.textContent = peer.handle;
+    who.textContent = peer.display ?? peer.handle;
+    if ((peer.display ?? peer.handle) !== peer.handle) who.title = peer.handle;
     const state = document.createElement('span');
     state.className = 'peer-state';
     state.textContent = peer.fingerprint ? 'Synced' : 'Waiting';

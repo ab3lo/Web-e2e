@@ -1,12 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Web-e2e",
-  "version": "0.2.0",
-  "description": "Private end-to-end encryption for WhatsApp Web and Instagram DMs.",
+  "version": "0.3.0",
+  "description": "Private end-to-end encryption for WhatsApp Web, Instagram, Messenger, Telegram, and X DMs.",
   "permissions": ["unlimitedStorage", "storage", "scripting"],
   "host_permissions": [
     "https://web.whatsapp.com/*",
-    "https://www.instagram.com/*"
+    "https://www.instagram.com/*",
+    "https://www.messenger.com/*",
+    "https://www.facebook.com/*",
+    "https://web.telegram.org/*",
+    "https://x.com/*",
+    "https://twitter.com/*"
   ],
   "background": {
     "service_worker": "sw.js",
@@ -14,7 +19,15 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://web.whatsapp.com/*", "https://www.instagram.com/*"],
+      "matches": [
+        "https://web.whatsapp.com/*",
+        "https://www.instagram.com/*",
+        "https://www.messenger.com/*",
+        "https://www.facebook.com/*",
+        "https://web.telegram.org/*",
+        "https://x.com/*",
+        "https://twitter.com/*"
+      ],
       "js": ["content.js"],
       "run_at": "document_idle"
     }
@@ -25,7 +38,10 @@
   },
   "commands": {
     "toggle": {
-      "suggested_key": { "default": "Ctrl+Shift+E" },
+      "suggested_key": {
+        "default": "Ctrl+Shift+E",
+        "mac": "Command+Shift+E"
+      },
       "description": "Toggle Web-e2e encryption"
     }
   }

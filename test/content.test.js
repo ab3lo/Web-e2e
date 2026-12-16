@@ -49,7 +49,7 @@ globalThis.chrome = {
       sent.push(message);
       if (message.type === 'encrypt') return { ok: true, mode: 'send', frame: '[[w2e:1:PAYLOAD]]' };
       if (message.type === 'frame') return frameReply;
-      if (message.type === 'toggle') {
+      if (message.type === 'toggle' || message.type === 'shortcut') {
         // Stands in for the worker, which owns the flag and writes it to storage.
         storage.armed = storage.armed === false;
         for (const fn of listeners) fn({ armed: { newValue: storage.armed } }, 'local');
@@ -114,7 +114,7 @@ describe('content script on whatsapp', () => {
   test('ctrl+shift+e asks the worker and the chip follows storage', async () => {
     window.document.dispatchEvent(key('E', { ctrlKey: true, shiftKey: true }));
     await Bun.sleep(30);
-    expect(sent.some((m) => m.type === 'toggle')).toBe(true);
+    expect(sent.some((m) => m.type === 'shortcut')).toBe(true);
     expect(storage.armed).toBe(false);
     expect(chip().textContent).toBe('W2E off');
 

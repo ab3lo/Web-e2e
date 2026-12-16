@@ -2,7 +2,8 @@
   <img src="docs/logo.svg" width="76" alt="Web-e2e logo">
   <h1>Web-e2e</h1>
   <p><strong>Signal-grade end-to-end encryption for the chat you already use.</strong><br>
-  WhatsApp Web and Instagram DMs — client-side, self-healing, and completely backend-free.</p>
+  WhatsApp Web, Instagram, Messenger, Telegram, and X DMs — client-side, self-healing,
+  and completely backend-free.</p>
   <p>
     <img src="https://img.shields.io/badge/Chromium-120%2B-4285F4?style=flat-square&logo=googlechrome&logoColor=white" alt="Chromium 120+">
     <img src="https://img.shields.io/badge/Manifest-V3-0f172a?style=flat-square" alt="Manifest V3">
@@ -18,9 +19,10 @@
 
 ---
 
-Web-e2e puts the **Signal protocol** in front of WhatsApp Web and Instagram DMs. Messages
-are encrypted in your browser before the platform receives them, and decrypted in your
-friend's browser. What the platform stores is opaque ciphertext.
+Web-e2e puts the **Signal protocol** in front of the messaging web apps you already use:
+WhatsApp Web, Instagram Direct, Messenger, Telegram, and X DMs. Messages are encrypted in
+your browser before the platform receives them, and decrypted in your friend's browser.
+What the platform stores is opaque ciphertext.
 
 No server. No account. No key directory. No telemetry. Key exchange rides inside the chat
 itself as a small invite frame, and the extension repairs unsynchronized channels on its
@@ -47,6 +49,9 @@ own instead of asking you to debug keys.
   automatic re-handshake. No "wipe everything and start over" troubleshooting.
 - **Explicit kill switch** — `Ctrl+Shift+E` or the on-page chip turns interception off
   completely, so the platform sends your words byte-for-byte as typed.
+- **Route-aware chat detection** — the open conversation is identified from the URL and
+  conversation type first (`/direct/t/<thread-id>`, `/messages/<id>`, etc.), with the DOM
+  supplying display names and group hints. A layout change does not make the chat vanish.
 - **Failure is closed** — if Web-e2e cannot identify the chat, encrypt the message, or
   fit the frame, it refuses instead of leaking plaintext.
 
@@ -103,9 +108,10 @@ bun run build
 2. Click **Load unpacked** and select the **`dist/`** folder inside the project — not the
    project root. Chrome needs `dist/manifest.json` next to `dist/sw.js` and
    `dist/content.js`.
-3. Open a 1:1 chat on [WhatsApp Web](https://web.whatsapp.com) or
-   [Instagram Direct](https://www.instagram.com/direct/). The chip appears in the
-   bottom-left corner.
+3. Open a 1:1 chat on [WhatsApp Web](https://web.whatsapp.com),
+   [Instagram Direct](https://www.instagram.com/direct/),
+   [Messenger](https://www.messenger.com), [Telegram Web](https://web.telegram.org), or
+   [X DMs](https://x.com/messages). The chip appears in the bottom-left corner.
 4. Type a message and press send. The first send delivers an invite; once your friend's
    extension answers, press send again and the message goes out encrypted.
 
@@ -121,20 +127,46 @@ A compact status chip lives in the bottom-left of the page:
 
 | Chip | Meaning |
 |---|---|
-| `W2E on · @alice` | Armed and the open chat's peer is known |
-| `W2E on` | Armed, but no key for this chat yet (first send will invite) |
+| `W2E on · @alice` | Armed and the open chat's peer is known (display name from the page or route) |
+| `W2E on · Instagram DM` | Armed and identified from the URL route; the page header was not needed |
+| `W2E on · Instagram group` | Armed, but the open conversation is a group and is not encrypted |
+| `W2E on · Instagram inbox` | Armed on the inbox; open a direct message to chat |
 | `W2E off` | Disarmed — the platform sends your message untouched |
 
-Click the chip or press **Ctrl+Shift+E** to toggle encryption. The shortcut is a real
-browser command, so it works regardless of page focus and even before the content script
-is injected. The state is shared across tabs and survives reloads; the popup displays the
-key actually bound in `chrome://extensions/shortcuts`.
+Click the chip or press **Ctrl+Shift+E** to toggle encryption. Two paths back one action:
+Chrome's real browser command (works regardless of page focus) and the content script's
+keydown listener (works if the command is unbound, conflicted, or swallowed by the page).
+The worker flips once and suppresses only the matching second report of the same physical
+keypress, so rapid presses still toggle and a single press can never flip twice. The state
+is shared across tabs and survives reloads; the popup displays the key actually bound in
+`chrome://extensions/shortcuts`. If the browser reports `not bound`, rebind it there — the
+in-page shortcut still works while a supported chat page has focus.
+
+### How Web-e2e finds the chat
+
+Detection starts with the URL and conversation type, not CSS selectors. The classifier in
+`src/context.js` parses supported hosts into a platform, kind (`dm`, `group`, `inbox`,
+`chat`, `other`), route, route id, and a stable peer identity where the URL provides one:
+
+| Platform | Recognized routes |
+|---|---|
+| WhatsApp Web | `/send?phone=<number>`, `/chat/<number>`, app root `/` (open JID comes from the panel DOM) |
+| Instagram | `/direct/t/<thread-id>`; `/direct/inbox/`, `/direct/requests/`, `/direct/new/` |
+| Messenger | `/messages/e2ee/t/<id>`, `/messages/t/<id>`, `/e2ee/t/<id>`, `/t/<id>`, `/messages/<id>` |
+| Telegram Web | `#@username`, `#<numeric id>` for DMs; negative numeric ids are groups |
+| X | `/messages/<id>`, `/i/chat/<id>` |
+
+The DOM supplies the human display name and group hints, then falls back to the composer
+up the ancestor chain when known panel selectors are renamed. On Instagram the thread URL
+fixes the peer identity (`thread:<id>`), so removing or changing the profile header cannot
+break the session. Group chats and inboxes are shown explicitly and never encrypted.
 
 ### Popup
 
 Click the toolbar icon for the full panel:
 
-- **This page** — connection state and the active peer.
+- **This page** — connection state, the active peer, and the URL/type context that
+  identified the chat (for example `Instagram DM · thread 34028236…`).
 - **Encryption** — on/off switch, shared across tabs, with the live shortcut.
 - **Your identity** — your fingerprint, click to copy.
 - **Contacts** — peers, platform, fingerprint, and sync state.
@@ -157,9 +189,8 @@ nothing else happens. **No message body is ever sent in plaintext while armed.**
 ### Turning encryption off
 
 With `W2E off`, the content script stops intercepting Enter and the send button entirely —
-WhatsApp and Instagram send your text themselves. Incoming frames are still decrypted
-because reading is passive, but nothing is emitted on your behalf, including handshake
-replies.
+the platform sends your text itself. Incoming frames are still decrypted because reading is
+passive, but nothing is emitted on your behalf, including handshake replies.
 
 Use it for a message to someone without the extension, a link preview that needs
 unwrapped text, or a chat where you need to say something out loud. Toggle back on and
@@ -197,10 +228,12 @@ flowchart LR
   platform --> peer["Friend's Web-e2e<br/>decrypts in their worker"]
 ```
 
-1. **Content script** (`src/content.js`) adapts each chat platform: it finds the open 1:1
-   peer, intercepts Enter / the send button, asks the worker to encrypt, and writes the
-   frame into the composer. On receive it decrypts through the worker and rewrites the
-   bubble text in place.
+1. **Context classifier and content script** (`src/context.js`, `src/content.js`) parse
+   the URL into a platform, conversation kind, route, and route identity; the platform
+   adapter adds the display name and group hints from the DOM, finds the composer,
+   intercepts Enter / the send button, asks the worker to encrypt, and writes the frame
+   into the composer. On receive it decrypts through the worker and rewrites the bubble
+   text in place.
 2. **Service worker** (`src/sw.js`) owns all cryptography and storage. It creates the
    identity, stores peer bundles, runs the Signal `SessionBuilder` and `SessionCipher`,
    handles invites, and executes rate-limited self-healing.
@@ -268,15 +301,16 @@ bun run e2e       # real Brave/Chromium end-to-end test
 | Suite | What it covers |
 |---|---|
 | `test/shared.test.js` | Frame codec, base64url handling, WhatsApp and Instagram identity parsing, fingerprints |
+| `test/context.test.js` | URL/route classification for all five platforms, conversation types, malformed URLs |
 | `test/store.test.js` | IndexedDB wrapper, cache pruning, trust-on-first-use enforcement |
-| `test/sw.test.js` | Identity creation, invite handshake, changed-key re-pinning, resync cooldown, corrupt-session recovery, lost-identity regeneration |
-| `test/content.test.js` | WhatsApp adapter, composer interception, delivery serialization, bubble rewrites, popup ping/arm |
-| `test/e2e/browser.mjs` | Real browser with `dist/` loaded: worker boot, command binding, toggle, plain send when off, both handshake orders, encryption/decryption with simulated Signal peers, automatic rekey after peer reinstall, popup state |
+| `test/sw.test.js` | Identity creation, invite handshake, changed-key re-pinning, resync cooldown, corrupt-session recovery, lost-identity regeneration, shortcut command/page dedupe |
+| `test/content.test.js` | WhatsApp adapter, composer interception, delivery serialization, bubble rewrites, popup ping/arm, shortcut keydown |
+| `test/e2e/browser.mjs` | Real browser with `dist/` loaded: worker boot, command binding, toggle, plain send when off, both handshake orders, encryption/decryption with simulated Signal peers, automatic rekey after peer reinstall, popup state, Instagram `/direct/t/<id>` session surviving DOM header removal |
 
 `bun run e2e` needs a Chromium-family browser (auto-detected, or set `BROWSER_PATH`), an X
-display (or `xvfb-run`), and Playwright. The test serves a controlled WhatsApp-shaped DOM
-at `https://web.whatsapp.com/` through request interception and decrypts captured frames
-with a real libsignal peer store running in Bun.
+display (or `xvfb-run`), and Playwright. The test serves controlled WhatsApp- and
+Instagram-shaped pages through request interception and decrypts captured frames with real
+libsignal peer stores running in Bun.
 
 ### Project layout
 
@@ -284,6 +318,7 @@ with a real libsignal peer store running in Bun.
 src/
   manifest.json     MV3 manifest: permissions, hosts, command, content scripts
   shared.js         Pure helpers: frame codec, identity parsing, fingerprints
+  context.js        Pure URL/route classifier: platform, conversation kind, route id
   store.js          IndexedDB wrapper + SignalProtocolStore adapter
   sw.js             Service worker: identity, sessions, invites, self-healing, router
   content.js        Platform adapters, composer hooks, MutationObserver, in-place rewrite
@@ -296,9 +331,9 @@ build.js            Bun bundler: sw.js as ESM, content.js as IIFE, copies src/ui
 plan.md             Architecture rationale and failure policy
 ```
 
-Adding a platform is one adapter entry in `PLATFORMS` in `src/content.js` plus a host
-permission in `src/manifest.json`; the worker, wire format, and storage layer stay
-unchanged.
+Adding a platform is one route parser in `src/context.js`, one adapter entry in
+`PLATFORMS` in `src/content.js`, and a host permission + content-script match in
+`src/manifest.json`; the worker, wire format, and storage layer stay unchanged.
 
 ## Troubleshooting
 
@@ -309,8 +344,10 @@ unchanged.
 | Friend sees a long `[[w2e:1:…]]` message | They do not have Web-e2e installed or enabled; the frame is opaque by design |
 | Bubble says `🔐 Web-e2e — refreshing secure channel` | Auto-handshake in progress; wait a moment and resend that message |
 | Enter sends plain text | Check the chip says `W2E on`; toggle with `Ctrl+Shift+E` or the popup switch |
+| `Ctrl+Shift+E` does nothing or flips twice | Check `chrome://extensions/shortcuts`; if `toggle` is unbound or conflicted, rebind it. The in-page key listener still toggles on supported pages and the worker dedupes the two paths |
 | Extension was reloaded while the chat was open | Refresh the tab, or open the popup once to auto-attach the script |
-| Nothing happens on Instagram | Confirm the tab is `https://www.instagram.com/direct/…` and a 1:1 thread is open |
+| Chip says group or inbox | Group chats are not encrypted; on an inbox route open a 1:1 thread. On Instagram confirm the URL is `/direct/t/…` |
+| Chat not identified after a site redesign | The URL route still provides the conversation when recognized; if the composer/send controls moved, interception refuses rather than leaking plaintext |
 
 ## Limits and non-goals
 
@@ -322,8 +359,12 @@ unchanged.
   trust-on-first-use and changed keys are re-pinned automatically.
 - **No message history portability** — losing extension storage means older ciphertext
   cannot be decrypted; the identity is regenerated and new messages self-heal.
-- **Platform DOM changes** — when WhatsApp or Instagram changes its markup, interception
-  stops rather than falling back to plaintext.
+- **Platform DOM changes** — route-based context survives URL changes and header markup
+  changes, but composer/send controls still rely on platform hooks. When those move,
+  interception stops rather than falling back to plaintext.
+- **URL shape assumptions** — Messenger, Telegram, and X routes are parsed from their
+  current web URL shapes; if a platform moves conversations to opaque single-page URLs,
+  the adapter falls back to available DOM hints and otherwise refuses to send.
 - **Decrypted cache is local** — re-rendered bubbles are refilled from a bounded local
   cache; **Wipe keys** clears it along with all keys, sessions, and contacts.
 

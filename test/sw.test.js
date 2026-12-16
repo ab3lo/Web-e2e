@@ -8,6 +8,7 @@ import { del, put } from '../src/store.js';
 
 const storage = {};
 const listeners = [];
+const commandListeners = [];
 
 globalThis.self = globalThis;
 globalThis.chrome = {
@@ -16,7 +17,9 @@ globalThis.chrome = {
     onInstalled: { addListener: () => {} },
     onStartup: { addListener: () => {} },
   },
-  commands: { onCommand: { addListener: () => {} } },
+  commands: {
+    onCommand: { addListener: (fn) => commandListeners.push(fn) },
+  },
   storage: {
     local: {
       get: async (keys) => {
@@ -193,6 +196,58 @@ describe('service worker', () => {
     const on = await ask({ type: 'toggle' });
     expect(on).toMatchObject({ ok: true, armed: true });
     expect(storage.armed).toBe(true);
+  });
+
+  test('the page shortcut toggles immediately even when the command is bound', async () => {
+    storage.armed = true;
+    await Bun.sleep(160);
+    const result = await ask({ type: 'shortcut' });
+    expect(result).toMatchObject({ ok: true, armed: false });
+    expect(storage.armed).toBe(false);
+    await Bun.sleep(160);
+  });
+
+  test('the real command and the page event for one keypress flip only once', async () => {
+    storage.armed = true;
+    await Bun.sleep(160);
+    // Page listener reaches the worker first, browser command follows.
+    await ask({ type: 'shortcut' });
+    for (const listener of commandListeners) listener('toggle');
+    await Bun.sleep(50);
+    expect(storage.armed).toBe(false);
+
+    // Reverse order on the next press, still one flip.
+    await Bun.sleep(160);
+    for (const listener of commandListeners) listener('toggle');
+    const late = await ask({ type: 'shortcut' });
+    expect(late).toMatchObject({ ok: true, suppressed: true, armed: true });
+    expect(storage.armed).toBe(true);
+    await Bun.sleep(160);
+  });
+
+  test('page-only and command-only keypresses both work when the other path is missing', async () => {
+    // Page-only path (command unbound, conflict, or browser swallowed it).
+    storage.armed = true;
+    await Bun.sleep(160);
+    const one = await ask({ type: 'shortcut' });
+    expect(one).toMatchObject({ ok: true, armed: false });
+    await Bun.sleep(160);
+    // Command-only path (focus outside the page or page stopped keydown).
+    for (const listener of commandListeners) listener('toggle');
+    await Bun.sleep(40);
+    expect(storage.armed).toBe(true);
+    await Bun.sleep(160);
+  });
+
+  test('two quick physical presses both toggle', async () => {
+    storage.armed = true;
+    await Bun.sleep(160);
+    await ask({ type: 'shortcut' });
+    expect(storage.armed).toBe(false);
+    await Bun.sleep(170);
+    await ask({ type: 'shortcut' });
+    expect(storage.armed).toBe(true);
+    await Bun.sleep(160);
   });
 
   test('wipe clears peers and leaves a fresh identity behind', async () => {

@@ -1,7 +1,7 @@
 # Web-e2e — design notes
 
-Signal-protocol encryption for WhatsApp Web and Instagram DMs. The platform carries
-ciphertext; decryption happens in the user's service worker.
+Signal-protocol encryption for WhatsApp Web, Instagram, Messenger, Telegram, and X DMs.
+The platform carries ciphertext; decryption happens in the user's service worker.
 
 ## Decisions
 
@@ -14,7 +14,9 @@ ciphertext; decryption happens in the user's service worker.
 | Exchange | In-band invite frame | No backend, no account, no setup. |
 | Trust | TOFU, no verification UI | First contact can be substituted by the platform. See the README. |
 | Arming | `Ctrl+Shift+E`, persisted in `chrome.storage.local` | Off must mean the page behaves exactly as if the extension were absent. |
-| Platforms | WhatsApp, Instagram | Adapter objects; Messenger and X are two more objects. |
+| Shortcut | Browser command plus page keydown fallback, source-deduped | Works with focus anywhere and when the command is unbound/conflicted, without flipping twice for one press. |
+| Context | URL route + conversation type first, DOM display hints second | Stable identities across layout changes: Instagram `/direct/t/<id>`, Messenger `/messages/t/<id>`, Telegram hash, X `/messages/<id>`, WhatsApp phone routes. |
+| Platforms | WhatsApp, Instagram, Messenger, Telegram, X | One route classifier + adapter per platform; unknown/group/inbox contexts refuse to encrypt. |
 
 ## Storage
 
@@ -73,6 +75,37 @@ Self-healing paths:
   retry the encryption once; if that fails, forget the bundle and invite again.
 - **Missing or damaged local identity** — regenerate the identity from scratch.
 
+## Context detection and shortcut
+
+`src/context.js` is a pure classifier: given the page URL it returns platform, host,
+kind (`dm`, `group`, `inbox`, `chat`, `other`, `unsupported`), route, route id, optional
+handle/display, and source `url`. It owns route parsing so it can be unit tested without a
+browser. Conversation URLs that carry an id define the peer identity directly:
+
+- Instagram `/direct/t/<thread-id>` -> `thread:<id>`
+- Messenger/Facebook `/messages/e2ee/t/<id>`, `/messages/t/<id>`, `/e2ee/t/<id>`,
+  `/t/<id>`, `/messages/<id>` -> `thread:<id>`
+- X `/messages/<id>`, `/i/chat/<id>` -> `thread:<id>`
+- Telegram hash `#@username` -> `@username`, positive numeric -> `chat:<id>`, negative ->
+  group
+- WhatsApp `/send?phone=...` and `/chat/<number>` -> `+<number>`; app root `/` is kind
+  `chat` and gets its JID from the open panel DOM
+
+The content script asks the classifier first. The platform adapter contributes the
+display name and group hints from the DOM, and `chatNow()` merges both: route identity
+wins when present, DOM identity fills gaps on roots without ids (WhatsApp), and any
+group signal resolves to `group` so it is neither identified as a DM nor encrypted.
+`threadRoot()` can recover the panel by climbing from the composer to an ancestor with a
+header if known panel selectors disappear. Internal `thread:` handles are never shown as
+display names.
+
+For the shortcut, `chrome.commands.onCommand` and the document capture keydown listener
+both report to `shortcutToggle(source)`. Each path toggles immediately (so no timing gap
+is needed when only one path fires). Only a different source arriving within 150 ms is
+suppressed as the duplicate report of the same physical key; real second presses still
+count. The popup reads `chrome.commands.getAll()` to show whether the browser actually
+bound the key.
+
 ## Failure policy
 
 Closed for plaintext: unknown peer, unparseable frame, over-long message — no plaintext
@@ -83,23 +116,30 @@ because Signal message keys are single-use; subsequent messages recover.
 ## Files
 
 ```
-manifest.json           MV3, no special CSP, two hosts
+manifest.json           MV3, no special CSP, supported platform hosts
 build.js                bun build: sw.js (esm) + content.js (iife), copy ui/
 src/shared.js           frame codec, peer parsing, fingerprints   (no DOM, no storage)
+src/context.js          URL/route classifier: platform, kind, route id   (pure)
 src/store.js            IndexedDB wrapper + SignalProtocolStore
-src/sw.js               identity, sessions, invite handling, router
-src/content.js          both adapters, composer hooks, observer, rewrite
-src/ui/                 popup: fingerprint, peers, wipe
+src/sw.js               identity, sessions, invite handling, shortcut dedupe, router
+src/content.js          platform adapters, composer hooks, observer, rewrite
+src/ui/                 popup: status/context, fingerprint, peers, wipe
 test/shared.test.js     codec and identity parsing
+test/context.test.js    route classifier across all platforms and malformed URLs
+test/content.test.js    WhatsApp DOM behavior, shortcut keydown, ping/arm
+test/sw.test.js         protocol, self-healing, shortcut command/page dedupe
+test/e2e/browser.mjs    real browser: command binding, toggle, encryption, rekey,
+                        popup, Instagram route surviving DOM header removal
 ```
 
 ## Not in v1
 
-Groups, media, voice, edits, replies, chunking, multi-device, verification UI, Messenger,
-X, passphrase-protected storage, decrypted-message TTL.
+Groups, media, voice, edits, replies, chunking, multi-device, verification UI,
+passphrase-protected storage, decrypted-message TTL.
 
 ## Next
 
-1. Manual two-profile test on WhatsApp, then Instagram.
-2. Fix whatever the real DOM does differently (send button, composer, header identity).
-3. Only then: verification UI, Messenger, X.
+1. Manual two-profile test on real WhatsApp, Instagram, Messenger, Telegram, and X pages.
+2. Track platform DOM changes in composer/send controls; route detection already covers
+   conversation identity and type.
+3. Only then: verification UI and richer composer adapters where shared routes are opaque.

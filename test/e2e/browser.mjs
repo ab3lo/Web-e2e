@@ -82,6 +82,7 @@ async function makePeer(handle) {
 
 const peerA = await makePeer('+15551234567');
 const peerB = await makePeer('+15559998888');
+const peerC = await makePeer('instagram:thread');
 
 // --- fake WhatsApp page ----------------------------------------------------
 const FAKE_WA = `<!doctype html>
@@ -108,6 +109,38 @@ const FAKE_WA = `<!doctype html>
       window.__sent.push(text);
       const bubble = document.createElement('div');
       bubble.className = 'bubble outgoing';
+      bubble.textContent = text;
+      chat.appendChild(bubble);
+      composer.textContent = '';
+    }
+    document.querySelector('button[aria-label="Send"]').addEventListener('click', send);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.defaultPrevented && !e.isComposing) send();
+    });
+  </script>
+</body></html>`;
+
+// --- fake Instagram page with a route-identified thread ---------------------
+const INSTAGRAM_THREAD = '340282366841710300949128146051791844471';
+const FAKE_IG = `<!doctype html>
+<html><head><meta charset="utf-8"><title>Instagram</title></head>
+<body>
+  <div role="main">
+    <header><a href="/alice/">alice</a></header>
+    <div id="ig-chat"></div>
+    <div contenteditable="true" role="textbox" aria-label="Message"></div>
+    <button aria-label="Send">Send</button>
+  </div>
+  <script>
+    window.__igSent = [];
+    const composer = document.querySelector('[contenteditable="true"]');
+    const chat = document.getElementById('ig-chat');
+    function send() {
+      const text = composer.innerText.trim();
+      if (!text) return;
+      window.__igSent.push(text);
+      const bubble = document.createElement('div');
+      bubble.className = 'ig-bubble outgoing';
       bubble.textContent = text;
       chat.appendChild(bubble);
       composer.textContent = '';
@@ -330,12 +363,14 @@ try {
     await Bun.sleep(500);
     const view = await popup.evaluate(() => ({
       connection: document.querySelector('#connection')?.textContent,
+      context: document.querySelector('#page-context')?.textContent,
       fingerprint: document.querySelector('#fingerprint')?.textContent,
       peers: [...document.querySelectorAll('#peers li')].map((el) => el.textContent),
       arming: document.querySelector('#arming .state')?.textContent,
       shortcut: document.querySelector('#shortcut')?.textContent,
     }));
     check('popup reports the page as connected', view.connection === `Connected · ${peerB.handle}`, view.connection);
+    check('popup reports URL/type context', /^WhatsApp chat/.test(view.context ?? ''), view.context);
     check('popup shows our fingerprint', /^[0-9A-F]{4}(-[0-9A-F]{4}){3}$/.test(view.fingerprint ?? ''), view.fingerprint);
     check('popup lists both peers with fingerprints',
       view.peers.length === 2 && view.peers.every((text) => /[0-9A-F]{4}-/.test(text)),
@@ -346,6 +381,60 @@ try {
   } else {
     check('popup opens as a background tab', false, 'no popup page appeared');
   }
+
+  // --- Instagram /direct/t/<thread id>: route survives a DOM layout change --
+  const ig = await context.newPage();
+  await ig.route('https://www.instagram.com/**', (route) => route.fulfill({
+    status: 200, contentType: 'text/html', body: FAKE_IG,
+  }));
+  await ig.goto(`https://www.instagram.com/direct/t/${INSTAGRAM_THREAD}/`, { waitUntil: 'domcontentloaded' });
+  const igChip = () => ig.evaluate(() => [...document.body.children]
+    .find((el) => el.textContent?.startsWith('W2E'))?.textContent ?? null);
+  await ig.waitForFunction(() => [...document.body.children]
+    .some((el) => el.textContent?.startsWith('W2E')), null, { timeout: 10000 });
+  check('Instagram thread URL identifies the DM with DOM display name',
+    (await igChip()) === 'W2E on · @alice', await igChip());
+
+  const igComposer = ig.locator('[contenteditable="true"]');
+  await igComposer.click();
+  await ig.keyboard.type('instagram invite');
+  await ig.keyboard.press('Enter');
+  await ig.waitForFunction(() => window.__igSent.length === 1, null, { timeout: 8000 }).catch(() => {});
+  let igOut = await ig.evaluate(() => window.__igSent);
+  check('Instagram first send goes out as an invite', decode(igOut[0] ?? '')?.payload?.t === 'inv',
+    igOut[0]?.slice(0, 40));
+  await Bun.sleep(500);
+
+  // Reply handshake, then remove the profile-link header entirely: the /direct/t/
+  // route alone must still keep the same conversation peer and encryption working.
+  await ig.evaluate((frame) => {
+    const bubble = document.createElement('div');
+    bubble.className = 'ig-bubble incoming';
+    bubble.textContent = frame;
+    document.getElementById('ig-chat').appendChild(bubble);
+  }, peerC.invite);
+  await ig.waitForFunction(() => [...document.querySelectorAll('.ig-bubble.incoming')]
+    .some((el) => el.textContent.includes('Web-e2e handshake')), null, { timeout: 5000 }).catch(() => {});
+  await ig.evaluate(() => { document.querySelector('[role="main"] header').remove(); });
+  await ig.waitForFunction(() => [...document.body.children]
+    .some((el) => el.textContent === 'W2E on · Instagram DM'), null, { timeout: 4000 }).catch(() => {});
+  check('Instagram route still identifies the DM after the header DOM is gone',
+    (await igChip()) === 'W2E on · Instagram DM', await igChip());
+
+  await ig.evaluate(() => { document.querySelector('[contenteditable="true"]').textContent = ''; });
+  await igComposer.click();
+  await ig.keyboard.type('route survives layout');
+  await ig.keyboard.press('Enter');
+  await ig.waitForFunction(() => window.__igSent.length === 2, null, { timeout: 8000 }).catch(() => {});
+  igOut = await ig.evaluate(() => window.__igSent);
+  const igMsg = decode(igOut[1] ?? '');
+  check('Instagram send after layout change is ciphertext',
+    igMsg?.payload?.t === 'msg' && typeof igMsg?.payload?.b === 'string', igOut[1]?.slice(0, 40));
+  let igPlain = null;
+  try { igPlain = await peerC.decrypt(igMsg.payload); } catch (error) { igPlain = `ERROR: ${error?.message ?? error}`; }
+  check('Instagram peer decrypts with the URL-route conversation key',
+    igPlain === 'route survives layout', String(igPlain));
+  await ig.close();
 } catch (error) {
   check('e2e run completed', false, error?.stack ?? String(error));
 } finally {

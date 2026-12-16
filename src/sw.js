@@ -13,8 +13,19 @@ setWebCrypto(self.crypto);
 // The armed flag belongs to the browser, not to a page: the command and the popup
 // both write it here, and every content script follows it through storage events.
 const ARMED_KEY = 'armed';
-const TARGETS = ['https://web.whatsapp.com/*', 'https://www.instagram.com/*'];
+const TARGETS = [
+  'https://web.whatsapp.com/*',
+  'https://www.instagram.com/*',
+  'https://www.messenger.com/*',
+  'https://www.facebook.com/*',
+  'https://web.telegram.org/*',
+  'https://x.com/*',
+  'https://twitter.com/*',
+];
+const SHORTCUT_DEDUPE_MS = 150;
 let lastToggle = 0;
+let lastShortcutSource = '';
+let lastShortcutAt = 0;
 
 async function armedState() {
   try {
@@ -46,8 +57,8 @@ async function injectOpenTabs() {
 
 async function toggleArmed() {
   const now = Date.now();
-  // A single keystroke can be reported by both the command and the page, always
-  // within a few milliseconds. Keep the window short so a fast second press counts.
+  // Two dispatch paths for the same physical key can arrive microseconds apart;
+  // keep the coalescing window short so a fast second press still counts.
   if (now - lastToggle < 80) return;
   lastToggle = now;
   try {
@@ -57,9 +68,26 @@ async function toggleArmed() {
   }
 }
 
+// One physical keypress can be reported by both Chrome's command binding and the
+// page's own keydown listener. Each source flips immediately; only the *other*
+// source arriving within the dedupe window is treated as the same keypress. Two
+// real presses (even 200 ms apart) both count, and either path works alone.
+async function shortcutToggle(source) {
+  const now = Date.now();
+  if (lastShortcutSource && lastShortcutSource !== source
+    && now - lastShortcutAt < SHORTCUT_DEDUPE_MS) {
+    return { ok: true, suppressed: true, armed: await armedState() };
+  }
+  lastShortcutSource = source;
+  lastShortcutAt = now;
+  await toggleArmed();
+  return { ok: true, armed: await armedState() };
+}
+
 if (chrome.commands?.onCommand) {
   chrome.commands.onCommand.addListener((command) => {
-    if (command === 'toggle') void toggleArmed();
+    if (command !== 'toggle') return;
+    void shortcutToggle('command');
   });
 }
 
@@ -386,6 +414,7 @@ async function onStatus() {
       key: row.key,
       platform: row.platform,
       handle: row.handle,
+      display: row.display ?? row.handle,
       fingerprint: row.ik ? await fingerprint(new Uint8Array(row.ik)) : null,
       keyChanged: Boolean(row.keyChanged),
     }))),
@@ -419,7 +448,9 @@ function route(message) {
     case 'frame': return perPeer(message.peer, () => onFrame(message));
     case 'wipe': return onWipe();
     case 'delivered': return perPeer(message.peer, () => onDelivered(message));
-    case 'toggle': return toggleArmed().then(async () => ({ ok: true, armed: await armedState() }));
+    case 'toggle':
+      return toggleArmed().then(async () => ({ ok: true, armed: await armedState() }));
+    case 'shortcut': return shortcutToggle('page');
     default: return Promise.resolve({ ok: false, code: 'bad-request' });
   }
 }

@@ -1,8 +1,26 @@
 // Content script: finds the peer and composer, sends ciphertext, rewrites ciphertext.
 // Contains no keys and no crypto.
 import { igHandle, isFrame, waHandle } from './shared.js';
+import { detectContext, platformForHost, platformLabel } from './context.js';
 
 const WA_ROOT = '#main, [data-testid="conversation-panel-wrapper"]';
+
+// Selectors change. When the conversation wrapper is gone, climb from the composer
+// to the nearest ancestor that also owns a header, which is still the open thread
+// rather than the chat list.
+function panelFrom(editor, rootSelector) {
+  const known = rootSelector ? document.querySelector(rootSelector) : null;
+  if (known) return known;
+  for (let node = editor?.parentElement; node && node !== document.body; node = node.parentElement) {
+    if (node.querySelector?.('header') && node.querySelector?.('[data-id], [role="main"]')) return node;
+  }
+  return null;
+}
+
+function headerText(scope) {
+  const header = scope?.querySelector?.('header') ?? document.querySelector('header');
+  return header?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+}
 
 const PLATFORMS = {
   whatsapp: {
@@ -15,15 +33,22 @@ const PLATFORMS = {
     peer() {
       // Only the open conversation may decide the recipient; chat-list rows carry
       // other people's ids and would route the message to the wrong person.
-      const panel = document.querySelector(WA_ROOT);
-      if (!panel) return null;
+      const editor = document.querySelector('footer [contenteditable]:not([contenteditable="false"]), [contenteditable="true"][role="textbox"]');
+      const panel = panelFrom(editor, WA_ROOT);
+      if (!panel) return { kind: 'unknown' };
+      let group = false;
       for (const row of panel.querySelectorAll('[data-id]')) {
+        if (row.dataset.id?.includes('@g.us')) group = true;
         const handle = waHandle(row.dataset.id);
-        if (handle) return { platform: 'whatsapp', handle, display: handle };
+        if (handle) return { kind: 'dm', handle, display: handle };
       }
-      const title = panel.querySelector('header span[dir="auto"], header span[title]')?.textContent ?? '';
+      if (group) return { kind: 'group' };
+      const title = panel.querySelector('header span[dir="auto"], header span[title]')?.textContent?.trim()
+        ?? headerText(panel);
       const handle = waHandle(title);
-      return handle ? { platform: 'whatsapp', handle, display: title.trim() } : null;
+      return handle
+        ? { kind: 'dm', handle, display: title }
+        : { kind: title ? 'group' : 'unknown', display: title || null };
     },
   },
   instagram: {
@@ -33,15 +58,56 @@ const PLATFORMS = {
     send: '[aria-label="Send"], [aria-label="Send message"]',
     maxLen: 800,
     peer() {
-      const header = document.querySelector('[role="main"] header');
+      const main = document.querySelector('[role="main"]');
+      const header = main?.querySelector('header') ?? document.querySelector('header');
       const handles = new Set();
       for (const link of header?.querySelectorAll('a[href^="/"]') ?? []) {
         const handle = igHandle(link.getAttribute('href'));
         if (handle) handles.add(handle);
       }
-      if (handles.size !== 1) return null; // group thread or unknown
-      const [handle] = handles;
-      return { platform: 'instagram', handle, display: handle };
+      if (handles.size > 1) return { kind: 'group', display: headerText(main) };
+      if (handles.size === 1) {
+        const [handle] = handles;
+        return { kind: 'dm', display: `@${handle}` };
+      }
+      const title = headerText(main);
+      if (/^group\b/i.test(title)) return { kind: 'group', display: title };
+      return { kind: 'unknown', display: title || null };
+    },
+  },
+  messenger: {
+    host: 'messenger.com',
+    root: '[role="main"]',
+    composer: '[contenteditable="true"][role="textbox"], div[contenteditable="true"]',
+    send: '[aria-label="Send"], [aria-label="Press enter to send"]',
+    maxLen: 4000,
+    peer() {
+      const title = headerText(document.querySelector('[role="main"]'));
+      return { kind: 'unknown', display: title || null };
+    },
+  },
+  telegram: {
+    host: 'web.telegram.org',
+    root: '#column-center, .chat, [role="main"]',
+    composer: '#editable-message-text, .input-message-input[contenteditable="true"], div[contenteditable="true"][role="textbox"]',
+    send: 'button.btn-send, [aria-label="Send"]',
+    maxLen: 4000,
+    peer() {
+      const title = document.querySelector('.chat-info .peer-title, .topbar .peer-title, .peer-title')
+        ?.textContent?.replace(/\s+/g, ' ').trim();
+      return { kind: 'unknown', display: title || headerText(document.querySelector('#column-center, .chat')) || null };
+    },
+  },
+  x: {
+    host: 'x.com',
+    root: '[data-testid="dmScroller"], [role="main"]',
+    composer: '[data-testid="dmComposerTextInput"] [contenteditable="true"], div[contenteditable="true"][role="textbox"]',
+    send: '[data-testid="dmComposerSendButton"], [aria-label="Send"]',
+    maxLen: 4000,
+    peer() {
+      const title = document.querySelector('[data-testid="conversationHeader"]')?.textContent
+        ?.replace(/\s+/g, ' ').trim();
+      return { kind: 'unknown', display: title || null };
     },
   },
 };
@@ -83,7 +149,8 @@ async function writeArmed(value) {
   }
 }
 
-const adapter = Object.values(PLATFORMS).find((p) => location.hostname === p.host || location.hostname.endsWith(`.${p.host}`));
+const platform = platformForHost(location.hostname);
+const adapter = platform ? PLATFORMS[platform] : null;
 
 // Declarative injection and the popup's manual injection share one isolated world.
 // Attaching twice would double every listener, so the second run is a no-op.
@@ -107,7 +174,7 @@ if (!globalThis.__w2eAttached) {
       // Defaults stay in force.
     }
     if (DEBUG && adapter) {
-      console.info('[web-e2e] attached', adapter.host, 'panel:', Boolean(document.querySelector(adapter.root)));
+      console.info('[web-e2e] attached', platform ?? location.hostname, 'panel:', Boolean(document.querySelector(adapter.root)));
     }
   })();
 
@@ -165,12 +232,72 @@ function start() {
   }
   const textOf = (el) => (el.isContentEditable ? el.innerText : el.value);
 
-  function peerNow() {
-    try {
-      return adapter.peer();
-    } catch {
-      return null;
+  function threadRoot() {
+    const known = document.querySelector(adapter.root);
+    if (known) return known;
+    const editor = composer();
+    for (let node = editor?.parentElement; node && node !== document.body; node = node.parentElement) {
+      if (node.querySelector?.('header')) return node;
     }
+    return null;
+  }
+
+  // URL route first, DOM second. A route like Instagram's /direct/t/<id> gives
+  // a stable conversation identity and type even when the profile header markup
+  // changes; the DOM contributes the human display name and group markers.
+  function chatNow() {
+    let route;
+    try {
+      route = detectContext(location.href);
+    } catch {
+      route = {
+        platform, kind: 'unknown', route: 'other', id: null, handle: null,
+        display: null, label: platformLabel(platform),
+      };
+    }
+    let dom = null;
+    try {
+      dom = adapter.peer?.() ?? null;
+    } catch {
+      dom = null;
+    }
+    if (route.kind === 'group' || dom?.kind === 'group') {
+      return { ...route, kind: 'group', handle: null, display: null, dom };
+    }
+    const routeHandle = route.kind === 'dm' ? route.handle : null;
+    const domHandle = dom?.kind === 'dm' ? dom.handle : null;
+    let kind = route.kind;
+    let handle = routeHandle ?? null;
+    if (!routeHandle && domHandle && (route.kind === 'chat' || route.kind === 'unknown')) {
+      kind = 'dm';
+      handle = domHandle;
+    }
+    if (kind === 'dm' && !handle) kind = 'unknown';
+    const external = (value) => (value && !String(value).startsWith('thread:') ? value : null);
+    const display = external(dom?.display) || external(route.display)
+      || external(domHandle) || external(handle) || null;
+    return {
+      ...route,
+      kind,
+      handle: kind === 'dm' ? handle : null,
+      display: kind === 'dm'
+        ? display
+        : (external(dom?.display) || external(route.display) || null),
+      dom,
+    };
+  }
+
+  function peerNow() {
+    const ctx = chatNow();
+    if (ctx.kind !== 'dm' || !ctx.handle) return null;
+    return {
+      platform: ctx.platform ?? platform,
+      handle: ctx.handle,
+      display: ctx.display
+        || (ctx.handle.startsWith('thread:')
+          ? `${ctx.label ?? 'DM'}${ctx.id ? ` · ${ctx.id.slice(0, 8)}…` : ''}`
+          : ctx.handle),
+    };
   }
 
   // Page chrome styling lives in one small style sheet so the chip and toast stay
@@ -199,6 +326,7 @@ function start() {
         transform: translateY(-1px); border-color: rgba(255, 255, 255, 0.28);
         background: rgba(17, 20, 24, 0.96);
       }
+      #w2e-pill[hidden] { display: none; }
       #w2e-toast {
         position: fixed; right: 18px; bottom: 18px; z-index: 2147483647;
         max-width: min(360px, calc(100vw - 36px));
@@ -225,30 +353,60 @@ function start() {
   (document.body ?? document.documentElement).append(pill);
 
   function toggle() {
-    const next = !armed;
-    void writeArmed(next);
-    notify(next
-      ? 'Web-e2e encryption ON — sends are encrypted'
-      : 'Web-e2e encryption OFF — messages send as plain text');
+    ask({ type: 'toggle' }).then((reply) => {
+      if (!reply?.ok) throw new Error('toggle failed');
+      notify(reply.armed
+        ? 'Web-e2e encryption ON — sends are encrypted'
+        : 'Web-e2e encryption OFF — messages send as plain text');
+    }).catch(() => {
+      const next = !armed;
+      void writeArmed(next);
+      notify(next
+        ? 'Web-e2e encryption ON — sends are encrypted'
+        : 'Web-e2e encryption OFF — messages send as plain text');
+    });
   }
 
   let rendered = '';
   function renderState() {
-    const peer = peerNow();
-    const label = peer ? (peer.handle.length > 16 ? `${peer.handle.slice(0, 15)}…` : peer.handle) : null;
-    const text = armed ? `W2E on${label ? ` · ${label}` : ''}` : 'W2E off';
-    const color = !armed ? '#a1a1aa' : (peer ? '#4ade80' : '#fbbf24');
+    const ctx = chatNow();
+    const app = platformLabel(ctx.platform ?? platform);
+    const clip = (value) => (value.length > 16 ? `${value.slice(0, 15)}…` : value);
+    const named = ctx.kind === 'dm'
+      ? (ctx.display || (ctx.handle?.startsWith('thread:') ? null : ctx.handle))
+      : null;
+    const text = !armed
+      ? 'W2E off'
+      : ctx.kind === 'dm'
+        ? (named ? `W2E on · ${clip(named)}` : `W2E on · ${app} DM`)
+        : ctx.kind === 'group'
+          ? `W2E on · ${app} group`
+          : ctx.kind === 'inbox'
+            ? `W2E on · ${app} inbox`
+            : `W2E on · ${app}`;
+    const hidden = ctx.kind === 'other' || ctx.kind === 'unsupported';
+    const color = !armed ? '#a1a1aa' : (ctx.kind === 'dm' && ctx.handle ? '#4ade80' : '#fbbf24');
+    const where = ctx.kind === 'dm'
+      ? `${app} direct message${named ? ` with ${named}` : ''}${ctx.id ? ` · id ${ctx.id}` : ''}`
+      : ctx.kind === 'group'
+        ? `${app} group chat — group threads are not encrypted`
+        : ctx.kind === 'inbox'
+          ? `${app} inbox — open a direct message`
+          : ctx.kind === 'chat'
+            ? `${app} chat — waiting for a conversation context`
+            : `${app}`;
     const title = armed
-      ? (peer
-        ? `Encrypting to ${peer.handle}. Ctrl+Shift+E or click to turn off.`
-        : 'Encryption on, but this chat has no key yet. Ctrl+Shift+E or click to turn off.')
-      : 'Encryption off, messages send as plain text. Ctrl+Shift+E or click to turn on.';
-    const signature = `${text}|${color}|${title}`;
+      ? `${where}. Ctrl+Shift+E or click to turn off.`
+      : `Encryption off — messages send as plain text. Ctrl+Shift+E or click to turn on.`;
+    const signature = `${text}|${color}|${title}|${hidden}`;
     if (signature === rendered) return; // the peer lookup is the expensive part
     rendered = signature;
     pill.textContent = text;
-    pill.style.color = color;
     pill.title = title;
+    pill.setAttribute('aria-label', title);
+    pill.style.color = color;
+    pill.hidden = hidden;
+    pill.style.display = hidden ? 'none' : '';
   }
 
   pill.addEventListener('click', (event) => {
@@ -264,7 +422,8 @@ function start() {
   });
   armedWatchers.add(renderState);
   renderState();
-  setInterval(renderState, 2000);
+  setInterval(renderState, 1000);
+  for (const event of ['popstate', 'hashchange']) globalThis.addEventListener?.(event, renderState);
 
   function notify(message) {
     let toast = document.getElementById('w2e-toast');
@@ -307,7 +466,7 @@ function start() {
   }
 
   function pressSend(el) {
-    const scope = document.querySelector(adapter.root) ?? document;
+    const scope = threadRoot() ?? document;
     const target = scope.querySelector(adapter.send);
     if (target) (target.closest('button') ?? target).click();
     else pressEnter(el);
@@ -351,9 +510,15 @@ function start() {
     const text = original.trim();
     if (!text || isFrame(text)) return;
 
+    const ctx = chatNow();
+    const app = platformLabel(ctx.platform ?? platform);
     const peer = peerNow();
     if (!peer) {
-      notify('Web-e2e: cannot identify this chat');
+      notify(ctx.kind === 'group'
+        ? `${app} group chats aren't encrypted — Web-e2e is for 1:1 chats`
+        : ctx.kind === 'inbox'
+          ? `Web-e2e: open a ${app} conversation first`
+          : `Web-e2e: ${app} conversation not identified yet`);
       return;
     }
 
@@ -444,8 +609,12 @@ function start() {
   }
 
   function scan(root) {
-    const thread = document.querySelector(adapter.root);
-    if (!thread || !thread.contains(root)) return;
+    const thread = threadRoot();
+    if (thread) {
+      if (!thread.contains(root)) return;
+    } else if (!peerNow()) {
+      return;
+    }
     if (root.nodeType === Node.TEXT_NODE) {
       void handleText(root);
       return;
@@ -477,7 +646,10 @@ function start() {
   // The popup pings the page to prove the content script is alive in this tab.
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message?.type === 'ping') {
-      respond({ ok: true, armed, peer: peerNow(), host: adapter.host });
+      respond({
+        ok: true, armed, peer: peerNow(), context: chatNow(),
+        host: adapter.host ?? location.hostname,
+      });
       return false;
     }
     if (message?.type === 'arm') {
@@ -489,12 +661,13 @@ function start() {
   });
 
   // Toggle first, so it works regardless of what has focus in the page. The worker
-  // debounces this against the identical chrome.commands event.
+  // owns the real chrome.commands binding and schedules this as a fallback when
+  // the browser already delivers the command, so one keypress can never flip twice.
   document.addEventListener('keydown', (event) => {
-    if (event.key?.toLowerCase() !== 'e' || event.altKey || !(event.ctrlKey || event.metaKey) || !event.shiftKey) return;
+    if (event.repeat || event.key?.toLowerCase() !== 'e' || event.altKey || !(event.ctrlKey || event.metaKey) || !event.shiftKey) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    ask({ type: 'toggle' }).catch(() => notify('Web-e2e: extension not responding — reload it'));
+    ask({ type: 'shortcut' }).catch(() => notify('Web-e2e: extension not responding — reload it'));
   }, true);
 
   document.addEventListener('keydown', (event) => {
@@ -503,7 +676,7 @@ function start() {
     console.info('[web-e2e] enter', {
       armed,
       editor: target ? `${target.tagName}${target.getAttribute('contenteditable') ? '[ce]' : ''}` : null,
-      inPanel: Boolean(target && document.querySelector(adapter.root)?.contains(target)),
+      inPanel: Boolean(target && threadRoot()?.contains(target)),
       peer: peerNow(),
       typed: target ? textOf(target).slice(0, 40) : null,
     });
@@ -514,7 +687,7 @@ function start() {
     // Trust the editor the keystroke actually came from; selectors only gate it.
     const el = editableFrom(event);
     if (!el || !textOf(el).trim()) return;
-    const panel = document.querySelector(adapter.root);
+    const panel = threadRoot();
     if (!el.matches(adapter.composer) && !panel?.contains(el)) return;
     captured = el;
     event.preventDefault();
