@@ -37,18 +37,22 @@ const PLATFORMS = {
       const panel = panelFrom(editor, WA_ROOT);
       if (!panel) return { kind: 'unknown' };
       let group = false;
+      let direct = null;
       for (const row of panel.querySelectorAll('[data-id]')) {
         if (row.dataset.id?.includes('@g.us')) group = true;
         const handle = waHandle(row.dataset.id);
-        if (handle) return { kind: 'dm', handle, display: handle };
+        if (handle && !direct) direct = { kind: 'dm', handle, display: handle };
       }
+      // A group row can quote a participant's @c.us id, so scan all rows first.
       if (group) return { kind: 'group' };
+      if (direct) return direct;
       const title = panel.querySelector('header span[dir="auto"], header span[title]')?.textContent?.trim()
         ?? headerText(panel);
       const handle = waHandle(title);
-      return handle
-        ? { kind: 'dm', handle, display: title }
-        : { kind: title ? 'group' : 'unknown', display: title || null };
+      if (handle) return { kind: 'dm', handle, display: title };
+      // A saved-contact display name is not a group signal. Keep the name for the
+      // UI and let the route/DOM identify the peer once message ids are available.
+      return { kind: 'unknown', display: title || null };
     },
   },
   instagram: {

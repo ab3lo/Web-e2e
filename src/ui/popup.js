@@ -41,6 +41,7 @@ async function renderConnection() {
   const dot = $('#page-dot');
   const inject = $('#inject');
   let tab;
+  let injectError = null;
   try {
     tab = await activeTab();
     let reply;
@@ -52,7 +53,8 @@ async function renderConnection() {
         await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
         await new Promise((resolve) => setTimeout(resolve, 120));
         reply = await pingTab(tab);
-      } catch {
+      } catch (error) {
+        injectError = error;
         throw first;
       }
     }
@@ -76,7 +78,11 @@ async function renderConnection() {
     const where = tab?.url ? new URL(tab.url).host : 'no tab';
     line.textContent = `Not connected · ${where}`;
     const context = $('#page-context');
-    if (context) context.textContent = 'The content script is not attached to this tab yet.';
+    if (context) {
+      context.textContent = injectError
+        ? `Could not inject content.js: ${injectError?.message ?? 'injection failed'}`
+        : 'The content script is not attached to this tab yet.';
+    }
     inject.hidden = !tab?.id;
   }
 }

@@ -116,8 +116,8 @@ because Signal message keys are single-use; subsequent messages recover.
 ## Files
 
 ```
-manifest.json           MV3, no special CSP, supported platform hosts
-build.js                bun build: sw.js (esm) + content.js (iife), copy ui/
+manifest.config.json    MV3 manifest source (copied to dist/manifest.json)
+build.js                bun build: sw.js (esm) + content.js (iife), copy ui/ and manifest
 src/shared.js           frame codec, peer parsing, fingerprints   (no DOM, no storage)
 src/context.js          URL/route classifier: platform, kind, route id   (pure)
 src/store.js            IndexedDB wrapper + SignalProtocolStore

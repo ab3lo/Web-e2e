@@ -232,5 +232,32 @@ describe('content script on whatsapp', () => {
     expect(off.armed).toBe(false);
     expect(chip().textContent).toBe('W2E off');
     expect(await messageToPage({ type: 'ping' })).toMatchObject({ armed: false });
+    await messageToPage({ type: 'arm', armed: true });
+  });
+
+  test('a saved-contact header name is not mistaken for a group', async () => {
+    const row = window.document.querySelector('[data-id]');
+    const header = window.document.querySelector('#main header span');
+    const oldTitle = header.textContent;
+    row.remove();
+    header.textContent = 'Alice';
+
+    const ping = await messageToPage({ type: 'ping' });
+    expect(ping.context.kind).toBe('chat');
+    expect(ping.peer).toBeNull();
+
+    const groupRow = window.document.createElement('div');
+    groupRow.dataset.id = 'false_120363000000000000@g.us_ABC';
+    const quote = window.document.createElement('div');
+    quote.dataset.id = 'false_15551234567@c.us_QUOTE';
+    groupRow.append(quote);
+    window.document.querySelector('#main').append(groupRow);
+    const groupPing = await messageToPage({ type: 'ping' });
+    expect(groupPing.context.kind).toBe('group');
+    expect(groupPing.peer).toBeNull();
+
+    groupRow.remove();
+    header.textContent = oldTitle;
+    window.document.querySelector('#main').prepend(row);
   });
 });

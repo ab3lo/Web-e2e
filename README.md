@@ -104,10 +104,11 @@ bun install
 bun run build
 ```
 
-1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select the **`dist/`** folder inside the project — not the
-   project root. Chrome needs `dist/manifest.json` next to `dist/sw.js` and
-   `dist/content.js`.
+1. Open `chrome://extensions` (or `brave://extensions`) and enable **Developer mode**.
+2. Click **Load unpacked** and select the **`dist/`** folder inside the project — not
+   `src/` and not the project root. Only `dist/` is built; `src/` has no manifest and
+   cannot run as an extension. If an older Web-e2e card points at `src/`, remove it
+   first so there is only one Web-e2e entry (and the shortcut belongs to `dist/`).
 3. Open a 1:1 chat on [WhatsApp Web](https://web.whatsapp.com),
    [Instagram Direct](https://www.instagram.com/direct/),
    [Messenger](https://www.messenger.com), [Telegram Web](https://web.telegram.org), or
@@ -115,9 +116,10 @@ bun run build
 4. Type a message and press send. The first send delivers an invite; once your friend's
    extension answers, press send again and the message goes out encrypted.
 
-After changing source code: `bun run build`, press **Reload** on the extension card, then
-refresh the chat tab. Opening the popup also auto-attaches the content script if a
-supported tab missed injection.
+After changing source code: `bun run build`, press **Reload** on the `dist/` extension
+card, then refresh the chat tab. Opening the popup also auto-attaches the content script
+if a supported tab missed injection; if injection itself fails, the popup now shows the
+browser's error under the page status.
 
 ## Using Web-e2e
 
@@ -315,8 +317,8 @@ libsignal peer stores running in Bun.
 ### Project layout
 
 ```text
+manifest.config.json  MV3 manifest source; build copies it to dist/manifest.json
 src/
-  manifest.json     MV3 manifest: permissions, hosts, command, content scripts
   shared.js         Pure helpers: frame codec, identity parsing, fingerprints
   context.js        Pure URL/route classifier: platform, conversation kind, route id
   store.js          IndexedDB wrapper + SignalProtocolStore adapter
@@ -333,13 +335,14 @@ plan.md             Architecture rationale and failure policy
 
 Adding a platform is one route parser in `src/context.js`, one adapter entry in
 `PLATFORMS` in `src/content.js`, and a host permission + content-script match in
-`src/manifest.json`; the worker, wire format, and storage layer stay unchanged.
+`manifest.config.json`; the worker, wire format, and storage layer stay unchanged.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| Popup says `Not connected · web.whatsapp.com` | The popup attempts auto-injection; if it still fails, press **Inject into this tab** or reload the tab |
+| Popup says `Not connected · …` or `Could not inject content.js` | Confirm the loaded extension is the `dist/` folder (not `src/` or root); remove stale duplicate Web-e2e cards, reload `dist/`, and refresh the tab. Press **Inject into this tab** or open the popup again if the tab predates the reload. |
+| Popup says `Service worker unavailable` | The extension was loaded from the wrong folder (most often `src/`). Remove it, run `bun run build`, and load `dist/` instead. |
 | Popup says `Not connected · open a 1:1 chat` | Open a direct chat; group threads are intentionally ignored |
 | Friend sees a long `[[w2e:1:…]]` message | They do not have Web-e2e installed or enabled; the frame is opaque by design |
 | Bubble says `🔐 Web-e2e — refreshing secure channel` | Auto-handshake in progress; wait a moment and resend that message |
